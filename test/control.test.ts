@@ -11,7 +11,7 @@ import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } fro
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
 import { createAvailability } from '../src/service/availability.ts';
-import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
+import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, SWITCHED_OFF, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
 import type { RelayInfo } from '../src/service/relay/crypto.ts';
 import { createRelays } from '../src/service/relay/relays.ts';
 import type { Tunnel, TunnelState } from '../src/service/relay/tunnel.ts';
@@ -1619,7 +1619,7 @@ test('a slow request through the relay closes that connection and is retried onc
   route.hang = 1;
   const before = route.opened;
   state = ok(await c.control.refresh());
-  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach, state.machines[0]!.error], [false, 'offline', 'Cannot reach Mac.']);
+  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach, state.machines[0]!.error], [false, 'offline', SWITCHED_OFF('Mac')]);
   const after = route.opened;
   assert.ok(after > before);
   route.down = false;
@@ -1639,5 +1639,30 @@ test('adding a Remote Instances connection that is not listed yet reaches it thr
   const added = state.machines.find((machine) => machine.name === 'Mac')!;
   assert.deepEqual([added.online, added.reach, added.copy], [true, 'relay', 'ready']);
   assert.ok(!w.calls.some((call) => call.startsWith('POST http://192.0.2.99:3000')));
+});
+
+test('a switched-off machine whose relay connect is refused or never completes reads offline, not Connecting forever', async (t) => {
+  const w = await world(t);
+  const mac = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const route = w.relayTo(mac.serverId, REMOTE_URL, { down: true, delayMs: 300 });
+  const c = await w.control({ relayReadyMs: 50, connections: [{ key: 'mac', name: 'Mac', url: 'http://192.0.2.99:3000', token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) }] });
+  await c.control.start();
+  let machine = (await c.control.state()).machines[0]!;
+  assert.deepEqual([machine.online, machine.reach, machine.error], [false, 'relay', RELAY_CONNECTING_TEXT('Mac')]);
+  for (let tries = 0; tries < 40 && machine.reach === 'relay'; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    machine = (await c.control.state()).machines[0]!;
+  }
+  assert.deepEqual([machine.online, machine.reach, machine.error], [false, 'offline', SWITCHED_OFF('Mac')]);
+  for (let check = 0; check < 3; check += 1) {
+    const started = Date.now();
+    machine = ok(await c.control.refresh()).machines[0]!;
+    assert.ok(Date.now() - started < 1_000);
+    assert.deepEqual([machine.online, machine.reach, machine.error], [false, 'offline', SWITCHED_OFF('Mac')]);
+  }
+  route.down = false;
+  route.delayMs = 0;
+  const offlineOpens = route.opened;
+  assert.ok(offlineOpens >= 2);
 });
 

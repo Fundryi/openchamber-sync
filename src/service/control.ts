@@ -33,6 +33,7 @@ export const CHOOSE_PARENT = 'Choose a parent machine in Settings Sync.';
 export const NEEDS_ATTENTION = 'A machine needs attention. Open Settings Sync.';
 export const FROM_REMOTE_INSTANCES = 'Name and connection come from Settings → Remote Instances.';
 export const THIS_MACHINE_TEXT = 'This is the machine Settings Sync runs on. It cannot be removed.';
+export const SWITCHED_OFF = (name: string): string => `Cannot reach ${name}. It may be switched off.`;
 export const RELAY_CONNECTING_TEXT = (name: string): string => `Connecting to ${name} through OpenChamber's relay.`;
 const DIRECT_RECHECK_MS = 2 * 60_000;
 export const RELAY_RETRY_MS = 4_000;
@@ -294,7 +295,7 @@ export const createControl = (deps: ControlDeps) => {
     }
     const relayUrl = relays.urlFor(reach.relay);
     const checked = await verify(record, relayUrl, reach.expected, false);
-    if (!checked.ok) return checked;
+    if (!checked.ok) return checked.code === 'unreachable' && checked.cause !== RELAY_CONNECTING ? { ...checked, error: SWITCHED_OFF(record.name) } : checked;
     return chosen(relayUrl, 'relay');
   };
 
@@ -1365,7 +1366,8 @@ export const createControl = (deps: ControlDeps) => {
 
   const noTabs = { ok: false as const, code: 'unavailable', text: 'This part of Settings Sync is not available here.' };
 
-  relays.onReady(() => {
+  relays.onReady((url) => {
+    downUntil.delete(url);
     if (!stopping) void poll();
   });
 

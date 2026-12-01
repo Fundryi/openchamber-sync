@@ -11,7 +11,7 @@ import { createTunnelHost } from '../node_modules/@openchamber/web/build/server/
 import { redeemPairing } from '../src/service/pairing.ts';
 import { ecKeyOf } from '../src/service/relay/crypto.ts';
 import type { RelayInfo } from '../src/service/relay/crypto.ts';
-import { createRelays, RELAY_CONNECTING } from '../src/service/relay/relays.ts';
+import { createRelays, RELAY_CONNECTING, RELAY_UNAVAILABLE } from '../src/service/relay/relays.ts';
 import { openTunnel } from '../src/service/relay/tunnel.ts';
 import type { Tunnel, WireSocket } from '../src/service/relay/tunnel.ts';
 
@@ -267,5 +267,39 @@ test('a request that times out through the relay closes that connection, and the
   stopped.abort();
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(opened[1]!.state, 'open');
+});
+
+test('a relay connect to a host that is not there resolves to unavailable: closed by the relay at once, or no answer within the connect limit', async () => {
+  const info: RelayInfo = { relayUrl: 'wss://relay.example/', serverId: 'gone', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } };
+  const silent = (code?: number) => (): WireSocket => {
+    const wire: WireSocket = { binaryType: 'blob', onopen: null, onmessage: null, onclose: null, onerror: null, send() {}, close() {} };
+    setImmediate(() => wire.onopen?.({}));
+    if (code !== undefined) setTimeout(() => wire.onclose?.({ code }), 20);
+    return wire;
+  };
+  const hostKeys = await (await import('../node_modules/@openchamber/web/build/server/lib/relay/e2ee.js')).generateEcdhKeyPair();
+  const realKey = ecKeyOf(await (await import('../node_modules/@openchamber/web/build/server/lib/relay/e2ee.js')).exportPublicKeyJwk(hostKeys.publicKey))!;
+  for (const [label, socket, connectMs] of [['closed with 4008', silent(4008), 5_000], ['no answer', silent(), 200]] as const) {
+    const heard: string[] = [];
+    const opened: Tunnel[] = [];
+    const relays = createRelays({ appVersion: '1', readyMs: 50, connectMs, open: (entry) => {
+      const tunnel = openTunnel(entry, { appVersion: '1', socket, helloMs: connectMs });
+      opened.push(tunnel);
+      return tunnel;
+    } });
+    relays.onReady((url) => heard.push(url));
+    const url = relays.urlFor({ ...info, hostEncPubJwk: realKey });
+    const first = await relays.fetch(`${url}/health`).catch((error: { code?: string }) => error.code);
+    assert.ok(first === RELAY_CONNECTING || first === RELAY_UNAVAILABLE, label);
+    for (let tries = 0; tries < 40 && opened[0]!.state !== 'closed'; tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(heard, first === RELAY_CONNECTING ? [url] : [], label);
+    assert.equal(first, label === 'no answer' ? RELAY_CONNECTING : RELAY_UNAVAILABLE, label);
+    const started = Date.now();
+    assert.equal(await relays.fetch(`${url}/health`).catch((error: { code?: string }) => error.code), RELAY_UNAVAILABLE, label);
+    assert.ok(Date.now() - started < 40, label);
+    assert.equal(opened.length, 2, label);
+    relays.close();
+  }
 });
 

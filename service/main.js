@@ -2103,6 +2103,7 @@ var RELAY_CONNECTING = "RELAY_CONNECTING";
 var RELAY_UNAVAILABLE = "RELAY_UNAVAILABLE";
 var RELAY_REFUSED = "RELAY_REFUSED";
 var RELAY_READY_MS = 6000;
+var RELAY_CONNECT_MS = 1e4;
 var IDLE_MS = 2 * 60000;
 var SWEEP_MS = 30000;
 var REFUSED_MS = 60000;
@@ -2115,7 +2116,8 @@ ${info.hostEncPubJwk.y}`).digest("hex").slice(0, 32)}${SUFFIX}`;
 var messageOf2 = (error) => error instanceof Error ? error.message : String(error);
 var createRelays = (options) => {
   const direct = options.fetch ?? fetch;
-  const open = options.open ?? ((info) => openTunnel(info, { appVersion: options.appVersion }));
+  const connectMs = options.connectMs ?? RELAY_CONNECT_MS;
+  const open = options.open ?? ((info) => openTunnel(info, { appVersion: options.appVersion, helloMs: connectMs }));
   const readyMs = options.readyMs ?? RELAY_READY_MS;
   const idleMs = options.idleMs ?? IDLE_MS;
   const now = options.now ?? Date.now;
@@ -2124,6 +2126,7 @@ var createRelays = (options) => {
   const live = new Map;
   const refusedUntil = new Map;
   const listeners = new Set;
+  const failed = new Map;
   let sweeper;
   const sweep = () => {
     for (const [host, entry] of live) {
@@ -2154,18 +2157,30 @@ var createRelays = (options) => {
       throw relayError(RELAY_REFUSED, "The relay refused the connection for now.");
     const entry = { tunnel: open(info), usedAt: now(), waited: false };
     live.set(host, entry);
-    entry.tunnel.ready.then(() => {
+    const announce = () => {
       if (!entry.waited)
         return;
       entry.waited = false;
       for (const listener of listeners) {
         try {
-          listener();
+          listener(`https://${host}`);
         } catch (error) {
-          log(`after the relay connected: ${messageOf2(error)}`);
+          log(`after the relay connect: ${messageOf2(error)}`);
         }
       }
-    }, (error) => log(`relay connection: ${messageOf2(error)}`));
+    };
+    entry.tunnel.ready.then(() => {
+      failed.delete(host);
+      announce();
+    }, (error) => {
+      const before = failed.has(host);
+      failed.set(host, now());
+      log(`relay connection: ${messageOf2(error)}`);
+      if (!before)
+        announce();
+      else
+        entry.waited = false;
+    });
     if (sweeper === undefined) {
       sweeper = setInterval(sweep, SWEEP_MS);
       sweeper.unref?.();
@@ -2191,6 +2206,10 @@ var createRelays = (options) => {
     const entry = tunnelFor(url.hostname, info);
     entry.usedAt = now();
     init.signal?.throwIfAborted();
+    if (entry.tunnel.state === "connecting" && failed.has(url.hostname)) {
+      entry.waited = true;
+      throw relayError(RELAY_UNAVAILABLE, "The relay could not connect to that machine on the last try.");
+    }
     if (entry.tunnel.state === "connecting") {
       let opened;
       try {
@@ -4088,6 +4107,7 @@ var CHOOSE_PARENT = "Choose a parent machine in Settings Sync.";
 var NEEDS_ATTENTION = "A machine needs attention. Open Settings Sync.";
 var FROM_REMOTE_INSTANCES = "Name and connection come from Settings → Remote Instances.";
 var THIS_MACHINE_TEXT = "This is the machine Settings Sync runs on. It cannot be removed.";
+var SWITCHED_OFF = (name) => `Cannot reach ${name}. It may be switched off.`;
 var RELAY_CONNECTING_TEXT = (name) => `Connecting to ${name} through OpenChamber's relay.`;
 var DIRECT_RECHECK_MS = 2 * 60000;
 var RELAY_RETRY_MS = 4000;
@@ -4282,7 +4302,7 @@ var createControl = (deps) => {
     const relayUrl = relays.urlFor(reach.relay);
     const checked = await verify(record, relayUrl, reach.expected, false);
     if (!checked.ok)
-      return checked;
+      return checked.code === "unreachable" && checked.cause !== RELAY_CONNECTING ? { ...checked, error: SWITCHED_OFF(record.name) } : checked;
     return chosen(relayUrl, "relay");
   };
   const targetOf = async (id) => {
@@ -5456,7 +5476,8 @@ var createControl = (deps) => {
     log: deps.log
   }) : undefined;
   const noTabs = { ok: false, code: "unavailable", text: "This part of Settings Sync is not available here." };
-  relays.onReady(() => {
+  relays.onReady((url) => {
+    downUntil.delete(url);
     if (!stopping)
       poll();
   });
@@ -7584,7 +7605,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.8.1",
+  version: "0.8.2",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
