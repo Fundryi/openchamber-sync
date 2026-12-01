@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { APPLY_MAX_BYTES, APPLY_MAX_ITEMS, applyBatches, createClient, tabOf } from '../src/panel/client.ts';
 import type { Request } from '../src/panel/client.ts';
-import { applyNotices, applyTo, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
+import { applyNotices, applyTo, cardOrder, columns, copyText, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
 import { draft, leaveAdd, takeLink } from '../src/panel/draft.ts';
 import { chooseFocus } from '../src/panel/focus.ts';
 import { connectionLine, FROM_REMOTE_LINE, machineProblem, statusWord, PLAIN_HTTP_NOTE, STOP_CONFIRM, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
@@ -140,6 +140,23 @@ test('a group of views is one row whose actions carry every view with its own ro
   assert.deepEqual(split.map((notice) => notice.title), ['Changed meanwhile, not copied', 'Copied to Office PC (desktop app and browser). Open windows there updated.']);
   assert.equal(split[1]!.body, 'Padding (Desktop app and browser).');
   assert.match(split[0]!.body ?? '', /^Padding \(Phone\) → Office PC\./);
+});
+
+test('this machine comes first, then the parent, and every copy arrow points from the source to the target on screen', () => {
+  const state = fake();
+  assert.deepEqual(columns(state).map((machine) => machine.id), ['pc', 'server', 'laptop', 'away']);
+  const table = columns(state).map((machine) => machine.id);
+  assert.deepEqual(copyText(state, table, 'server', 'pc'), { label: 'Copy Office PC ← Server', name: 'Copy Server → Office PC' });
+  assert.deepEqual(copyText(state, table, 'pc', 'server'), { label: 'Copy Office PC → Server', name: 'Copy Office PC → Server' });
+  assert.deepEqual(copyText(state, table, 'server', 'laptop', 'Copy again'), { label: 'Copy again Server → Laptop', name: 'Copy again Server → Laptop' });
+  assert.deepEqual(copyText(state, table, 'laptop', 'server'), { label: 'Copy Server ← Laptop', name: 'Copy Laptop → Server' });
+  assert.deepEqual(cardOrder(state, 'pc'), ['pc', 'server']);
+  assert.deepEqual(cardOrder(state, 'laptop'), ['laptop', 'server']);
+  const pcParent = { ...state, parentId: 'pc' };
+  assert.deepEqual(columns(pcParent).map((machine) => machine.id), ['pc', 'server', 'laptop', 'away']);
+  assert.deepEqual(cardOrder(pcParent, 'laptop'), ['pc', 'laptop']);
+  assert.deepEqual(copyText(pcParent, cardOrder(pcParent, 'laptop'), 'pc', 'laptop'), { label: 'Copy Office PC → Laptop', name: 'Copy Office PC → Laptop' });
+  assert.deepEqual(copyText(pcParent, cardOrder(pcParent, 'laptop'), 'laptop', 'pc'), { label: 'Copy Office PC ← Laptop', name: 'Copy Laptop → Office PC' });
 });
 
 test('apply calls stay within 200 items and the byte cap, in order and complete', () => {

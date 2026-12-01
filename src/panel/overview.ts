@@ -4,12 +4,12 @@ import type { CategoryId } from '../shared/types.ts';
 import { add, box, h, labelled, line, note } from './dom.ts';
 import type { Scope } from './dom.ts';
 import type { Result } from './client.ts';
-import { renderMachineList } from './machines.ts';
+import { renderMachineList, THIS_BADGE } from './machines.ts';
 import { checkNow, currentTab, renderTab, renderTabBar, tabHeadline } from './tabs.ts';
-import { bundleApply, bundleNew, bundleTake, columns, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
+import { bundleApply, bundleNew, bundleTake, cardOrder, columns, copyText, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
 import type { Bundle, Line } from './model.ts';
 import type { App, ApplyItem, Difference, Machine, Row, State } from './types.ts';
-import { capital, closed, copyLabel, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord } from './words.ts';
+import { capital, closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord } from './words.ts';
 
 const selected = new Set<string>();
 const more = new Set<string>();
@@ -27,7 +27,8 @@ const valueLines = (parent: Node, state: State, row: Row, machine: Machine, key:
   for (const slot of slots) {
     const who = isParent ? PARENT_LABEL(machine.name, row.view === 'computer' ? machine.mainWindow : undefined) : slot ? SLOT_NOW(machine.name, slot) : NOW_LABEL(machine.name);
     const described = describe(key === '' ? undefined : valueAt(row, machine.id, key, slot));
-    labelled(parent, who, row.values[machine.id] ? described.text : '—', described.unset ? 'ss-unset' : strong ? 'ss-strong' : undefined);
+    const look = [described.unset ? 'ss-unset' : strong ? 'ss-strong' : '', machine.thisMachine ? 'ss-here' : ''].filter(Boolean).join(' ');
+    labelled(parent, who, row.values[machine.id] ? described.text : '—', look || undefined);
   }
   return slots.length;
 };
@@ -101,9 +102,14 @@ const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machi
   const whole = (items: ApplyItem[]): ApplyItem[] => (items.length === bundle.rows.length ? items : []);
   const item = whole(bundleApply(state, bundle, machine.id));
   const take = whole(bundleTake(state, bundle, machine.id));
-  if (difference.state !== 'blocked') {
-    const label = copyLabel(parentName(state), machine.name);
-    scope.hold(mountButton(wrap, { label: difference.state === 'didNotStick' ? label.replace(/^Copy /, 'Copy again ') : label, size, disabled: item.length === 0, onClick: () => void app.apply(item) }));
+  const order = compact ? columns(state).map((entry) => entry.id) : cardOrder(state, machine.id);
+  const named = (target: Element, text: { label: string; name: string }): void => {
+    if (text.label !== text.name) target.lastElementChild?.setAttribute('aria-label', text.name);
+  };
+  if (difference.state !== 'blocked' && state.parentId !== undefined) {
+    const text = copyText(state, order, state.parentId, machine.id, difference.state === 'didNotStick' ? 'Copy again' : 'Copy');
+    scope.hold(mountButton(wrap, { label: text.label, size, disabled: item.length === 0, onClick: () => void app.apply(item) }));
+    named(wrap, text);
   }
   const key = `${bundle.key}\n${machine.id}`;
   const extra = compact ? h('div', 'ss-more') : wrap;
@@ -123,7 +129,10 @@ const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machi
     add(parent, extra);
   }
   scope.hold(mountButton(extra, { label: 'Keep different here', variant: 'outline', size, onClick: () => keepDifferent(app, bundle, machine, true) }));
-  scope.hold(mountButton(extra, { label: copyLabel(machine.name, parentName(state)), variant: 'outline', size, disabled: take.length === 0, onClick: () => void app.apply(take) }));
+  if (state.parentId === undefined) return;
+  const back = copyText(state, order, machine.id, state.parentId);
+  scope.hold(mountButton(extra, { label: back.label, variant: 'outline', size, disabled: take.length === 0, onClick: () => void app.apply(take) }));
+  named(extra, back);
 };
 
 const shared = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
@@ -259,8 +268,10 @@ const table = (root: HTMLElement, scope: Scope, state: State, app: App): void =>
     th.scope = 'col';
     th.dataset.machine = machine.id;
     th.dataset.focus = `machine|${machine.id}`;
+    if (machine.thisMachine) th.dataset.here = 'true';
     const head = box(th, 'ss-mhead');
     box(head, 'ss-mname', machine.name).title = machine.name;
+    if (machine.thisMachine) scope.hold(mountBadge(head, THIS_BADGE));
     const status = box(head, 'ss-status');
     add(status, h('span', 'ss-dot')).dataset.on = String(machine.online);
     add(status, h('span', undefined, statusWord(machine)));
@@ -374,6 +385,7 @@ const table = (root: HTMLElement, scope: Scope, state: State, app: App): void =>
       td.dataset.row = row.id;
       td.dataset.machine = machine.id;
       td.dataset.focus = `${bundle.key}|${machine.id}`;
+      if (machine.thisMachine) td.dataset.here = 'true';
       const isParent = machine.id === state.parentId;
       const difference = isParent ? undefined : diffOf(row, machine.id);
       const kind = !row.values[machine.id] ? 'offline' : isParent ? 'parent' : difference ? 'diff' : state.parentId === undefined ? 'plain' : 'same';
@@ -446,12 +458,13 @@ const card = (parent: Node, scope: Scope, state: State, bundle: Bundle, machine:
   box(node, 'ss-meta', [subOf(state, bundle), changedText(difference)].filter(Boolean).join(' · '));
 
   const pairs = box(node, 'ss-pairs');
-  const parentMachine = state.machines.find((entry) => entry.id === state.parentId);
   const shown = lines.length > 0 ? lines : [{ key: '', label: '' }];
   for (const { key, label: keyName } of shown) {
     if (group) add(pairs, h('div', 'ss-key', keyName));
-    valueLines(pairs, state, row, machine, key, true);
-    if (parentMachine) valueLines(pairs, state, row, parentMachine, key, false);
+    for (const id of cardOrder(state, machine.id)) {
+      const entry = state.machines.find((other) => other.id === id);
+      if (entry) valueLines(pairs, state, row, entry, key, entry.id === machine.id);
+    }
   }
   const reason = reasonOf(state, row, difference);
   if (reason) note(node, reason.tone, reason.text);

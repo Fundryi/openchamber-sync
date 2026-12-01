@@ -22,7 +22,25 @@ export const readyOnly = (state: State): State => {
 
 export const needsDecision = (difference: Difference): boolean => DECIDE.has(difference.state);
 
-export const columns = (state: State): Machine[] => [...state.machines.filter((machine) => machine.id === state.parentId), ...state.machines.filter((machine) => machine.id !== state.parentId)];
+export const columns = (state: Pick<State, 'machines' | 'parentId'>): Machine[] => [
+  ...state.machines.filter((machine) => machine.thisMachine),
+  ...state.machines.filter((machine) => !machine.thisMachine && machine.id === state.parentId),
+  ...state.machines.filter((machine) => !machine.thisMachine && machine.id !== state.parentId),
+];
+
+export const cardOrder = (state: Pick<State, 'machines' | 'parentId'>, machineId: string): string[] => {
+  const here = state.machines.find((machine) => machine.thisMachine)?.id;
+  const pair = state.parentId === undefined || state.parentId === machineId ? [machineId] : [machineId, state.parentId];
+  return here !== undefined && pair.includes(here) ? [here, ...pair.filter((id) => id !== here)] : pair;
+};
+
+export const copyText = (state: Pick<State, 'machines'>, order: readonly string[], from: string, to: string, verb = 'Copy'): { label: string; name: string } => {
+  const nameOf = (id: string): string => state.machines.find((machine) => machine.id === id)?.name ?? 'another machine';
+  const left = order.indexOf(from);
+  const right = order.indexOf(to);
+  const name = `${verb} ${nameOf(from)} → ${nameOf(to)}`;
+  return { label: left > right && right >= 0 ? `${verb} ${nameOf(to)} ← ${nameOf(from)}` : name, name };
+};
 
 export const diffOf = (row: Row, machineId: string): Difference | undefined => row.differences.find((difference) => difference.machineId === machineId);
 

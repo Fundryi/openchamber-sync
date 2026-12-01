@@ -2,7 +2,8 @@ import { mountBadge, mountButton, mountSelect, mountSpinner, mountTabs } from '@
 import type { BadgeProps } from '@openchamber/sdk/ui';
 import { add, back, box, h, labelled, line, note } from './dom.ts';
 import type { Scope } from './dom.ts';
-import { columns } from './model.ts';
+import { cardOrder, columns, copyText } from './model.ts';
+import { THIS_BADGE } from './machines.ts';
 import type { AccountsTab, Compare, CompareCell, CompareRow, ExtensionAction, ExtensionCell, ExtensionRow, ExtensionsTab, HarnessDiff, HarnessTab, MachineTab, TabId, ToolBlock } from '../shared/tabs.ts';
 import type { App, Machine, PanelTab, Screen, State, TabData } from './types.ts';
 import { count, NOW_LABEL, PARENT_LABEL } from './words.ts';
@@ -148,8 +149,11 @@ const valueLine = (parent: Node, state: State, cell: CompareCell, machine: Machi
     box(parent, muted ? 'ss-cell-value ss-unset' : 'ss-cell-value', text);
     return;
   }
-  labelled(parent, machine.id === state.parentId ? PARENT_LABEL(machine.name) : NOW_LABEL(machine.name), text, muted ? 'ss-unset' : undefined);
+  const look = [muted ? 'ss-unset' : '', machine.thisMachine ? 'ss-here' : ''].filter(Boolean).join(' ');
+  labelled(parent, machine.id === state.parentId ? PARENT_LABEL(machine.name) : NOW_LABEL(machine.name), text, look || undefined);
 };
+
+const cardMachines = (state: State, machine: Machine): Machine[] => cardOrder(state, machine.id).map((id) => state.machines.find((entry) => entry.id === id)).filter((entry): entry is Machine => entry !== undefined);
 
 const modelLists = (parent: Node, cell: CompareCell): void => {
   if (!cell?.present || !cell.models) return;
@@ -227,8 +231,7 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
       add(head, h('div', 'ss-title', row.label));
       badge(head, scope, compareOf(cell));
       const pairs = box(card, 'ss-pairs');
-      valueLine(pairs, state, cell, phone, true, tool);
-      if (parent && parent.id !== phone.id) valueLine(pairs, state, cellOf(row.perMachine, parent), parent, true, tool);
+      for (const entry of cardMachines(state, phone)) valueLine(pairs, state, cellOf(row.perMachine, entry), entry, true, tool);
       if (tabs.open.has(keyOf(row))) modelLists(card, cell);
       modelsButton(card, scope, row, keyOf(row), app);
       if (tool && wantsDiff(row, cell, phone, state)) diffButton(card, scope, tool, row, phone, app, false);
@@ -247,6 +250,10 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
     const th = add(headRow, h('th'));
     th.scope = 'col';
     box(th, 'ss-mname', machine.name).title = machine.name;
+    if (machine.thisMachine) {
+      th.dataset.here = 'true';
+      scope.hold(mountBadge(box(th, 'ss-status'), THIS_BADGE));
+    }
     if (machine.id === state.parentId) scope.hold(mountBadge(box(th, 'ss-status'), { label: 'Parent', tone: 'primary' }));
   }
   const body = add(table, h('tbody'));
@@ -261,6 +268,7 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
       const cell = cellOf(row.perMachine, machine);
       const td = add(tr, h('td'));
       td.dataset.machine = machine.id;
+      if (machine.thisMachine) td.dataset.here = 'true';
       td.dataset.state = compareOf(cell) ?? 'none';
       valueLine(td, state, cell, machine, false, tool);
       badge(td, scope, compareOf(cell));
@@ -332,8 +340,9 @@ const extensionActions = (parent: Element, scope: Scope, state: State, row: Exte
   const wrap = box(parent, 'ss-cell-actions');
   if (action.kind === 'copy') {
     if (tabs.confirm === `${row.id}\n${machine.id}`) return;
+    const text = copyText(state, compact ? columns(state).map((entry) => entry.id) : cardOrder(state, machine.id), action.from, action.to);
     scope.hold(mountButton(wrap, {
-      label: `Copy ${nameOf(state, action.from)} → ${nameOf(state, action.to)}`,
+      label: text.label,
       size,
       onClick: () => {
         tabs.confirm = `${row.id}\n${machine.id}`;
@@ -401,11 +410,10 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
       badge(head, scope, extensionBadge(cell));
       if (row.self) box(card, 'ss-meta', SELF_NOTE);
       const pairs = box(card, 'ss-pairs');
-      const mine = extensionText(cell);
-      labelled(pairs, NOW_LABEL(phone.name), mine.text, mine.muted ? 'ss-unset' : 'ss-strong');
-      if (parent && parent.id !== phone.id) {
-        const theirs = extensionText(cellOf(row.perMachine, parent));
-        labelled(pairs, PARENT_LABEL(parent.name), theirs.text, theirs.muted ? 'ss-unset' : undefined);
+      for (const entry of cardMachines(state, phone)) {
+        const shown = extensionText(cellOf(row.perMachine, entry));
+        const look = [shown.muted ? 'ss-unset' : entry.id === phone.id ? 'ss-strong' : '', entry.thisMachine ? 'ss-here' : ''].filter(Boolean).join(' ');
+        labelled(pairs, entry.id === state.parentId ? PARENT_LABEL(entry.name) : NOW_LABEL(entry.name), shown.text, look || undefined);
       }
       extensionActions(card, scope, state, row, phone, row.actions[phone.id], app, false);
       const copy = confirming(row, phone);
@@ -426,6 +434,10 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
     const th = add(headRow, h('th'));
     th.scope = 'col';
     box(th, 'ss-mname', machine.name).title = machine.name;
+    if (machine.thisMachine) {
+      th.dataset.here = 'true';
+      scope.hold(mountBadge(box(th, 'ss-status'), THIS_BADGE));
+    }
     if (machine.id === state.parentId) scope.hold(mountBadge(box(th, 'ss-status'), { label: 'Parent', tone: 'primary' }));
   }
   const body = add(table, h('tbody'));
@@ -441,6 +453,7 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
       const cell = cellOf(row.perMachine, machine);
       const td = add(tr, h('td'));
       td.dataset.machine = machine.id;
+      if (machine.thisMachine) td.dataset.here = 'true';
       td.dataset.state = row.self ? 'none' : extensionBadge(cell) ?? 'none';
       const shown = extensionText(cell);
       line(td, shown.text, shown.muted ? 'ss-unset' : undefined);

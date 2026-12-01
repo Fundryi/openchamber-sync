@@ -1,4 +1,5 @@
 import { mountBadge, mountButton } from '@openchamber/sdk/ui';
+import type { BadgeProps } from '@openchamber/sdk/ui';
 import { add, box, h, note, sectionTitle } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { columns } from './model.ts';
@@ -67,6 +68,8 @@ const copyLine = (item: HTMLElement, scope: Scope, machine: Machine, app: App): 
   }));
 };
 
+export const THIS_BADGE: BadgeProps = { label: 'This machine', tone: 'success' };
+
 export const renderMachineList = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
   if (!state.machines.some((machine) => machine.id === ui.confirming)) ui.confirming = undefined;
   const section = box(root, 'ss-stack ss-machines');
@@ -78,9 +81,11 @@ export const renderMachineList = (root: HTMLElement, scope: Scope, state: State,
     const item = add(list, h('li', 'ss-mrow'));
     item.dataset.machine = machine.id;
     item.dataset.focus = `list|${machine.id}`;
+    if (machine.thisMachine) item.dataset.here = 'true';
     const main = box(item, 'ss-mrow-main');
     const title = box(main, 'ss-mrow-title');
     add(title, h('span', 'ss-mrow-name', machine.name)).title = machine.name;
+    if (machine.thisMachine) scope.hold(mountBadge(title, THIS_BADGE));
     if (machine.id === state.parentId) scope.hold(mountBadge(title, { label: 'Parent', tone: 'primary' }));
     if (machine.source === 'link') box(main, 'ss-row-sub', 'Added with a device link');
     const problem = machine.online || machine.reach === 'relay' ? machineProblem(machine) : undefined;

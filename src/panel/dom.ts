@@ -143,6 +143,10 @@ export const STYLE = `
   .ss-status { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; font-size: 0.75rem; color: var(--oc-muted); }
 
   .ss-machines { gap: 0.375rem; }
+  .ss-table th[data-here], .ss-table td[data-here], .ss-mrow[data-here] { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--oc-success) 10%, transparent); }
+  .ss-mrow[data-here] { padding-left: 0.5rem; padding-right: 0.5rem; border-radius: 8px; border-top-color: transparent; }
+  .ss-mrow[data-here] + .ss-mrow { border-top-color: transparent; }
+  .ss-pairs .ss-lv.ss-here { margin: 0 -0.375rem; padding: 0 0.375rem; border-radius: 6px; background: color-mix(in srgb, var(--oc-success) 12%, transparent); }
   .ss-mlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
   .ss-mrow { display: grid; grid-template-columns: minmax(0, 1fr) 11rem auto; align-items: center; gap: 0.25rem 0.75rem; padding: 0.4375rem 0; border-top: 1px solid color-mix(in srgb, var(--oc-border) 50%, transparent); }
   .ss-mrow:first-child { border-top: 0; }
