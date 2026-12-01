@@ -1,8 +1,10 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { machineText } from './names.ts';
+import { relayInfoOf } from './relay/crypto.ts';
+import type { RelayInfo } from './relay/crypto.ts';
 
-export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string; relayOnly?: true; relay?: true }
+export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string; relay?: RelayInfo }
 
 export const LOCAL_KEY = 'local';
 export const LOCAL_NAME = 'This PC';
@@ -47,12 +49,9 @@ export const parseAppConnections = (root: unknown): AppConnection[] => {
     const token = text(host.clientToken);
     const url = [directUrl(host.apiUrl), directUrl(host.url)].find((candidate) => candidate !== undefined && !isLoopback(candidate));
     const serverId = isRecord(host.relay) ? text(host.relay.serverId) : '';
+    const relay = relayInfoOf(host.relay);
     if (!KEY.test(key) || key === LOCAL_KEY || !token || (!url && !serverId) || connections.some((known) => known.key === key)) continue;
-    if (!url) {
-      connections.push({ key, name: nameFor(host.label, undefined), url: '', token, serverId, relayOnly: true, relay: true });
-      continue;
-    }
-    connections.push({ key, name: nameFor(host.label, url), url, token, ...(serverId ? { serverId, relay: true as const } : {}) });
+    connections.push({ key, name: nameFor(host.label, url), url: url ?? '', token, ...(serverId ? { serverId } : {}), ...(relay ? { relay } : {}) });
   }
   return connections;
 };

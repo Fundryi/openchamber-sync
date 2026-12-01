@@ -22,7 +22,7 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
   const status = box(head, 'ss-status');
   add(status, h('span', 'ss-dot')).dataset.on = String(machine.online);
   add(status, h('span', undefined, machine.online
-    ? `Online${machine.lastReadAt ? ` · settings read ${ago(machine.lastReadAt, app.now())}` : ''}`
+    ? `${statusWord(machine)}${machine.lastReadAt ? ` · settings read ${ago(machine.lastReadAt, app.now())}` : ''}`
     : `${statusWord(machine)}.${machineProblem(machine) ? ` ${machineProblem(machine)}` : ''}`));
   add(head, h('p', 'ss-lead', connectionLine(machine))).dataset.focus = 'connection';
   if (machine.plainHttp === true && !machine.thisMachine) add(head, h('p', 'ss-lead', PLAIN_HTTP_NOTE));

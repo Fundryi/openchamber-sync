@@ -22,7 +22,7 @@ Found in review or testing, judged not to block version 1: none of them loses da
 - **Same access as OpenChamber.** Anyone already allowed into OpenChamber on a machine can use Settings Sync there too: claim an unmanaged copy, reset a claim, or start an install from that machine, just as they could change settings or extensions through OpenChamber itself.
 - **Failed update.** If an update fails at its last step, OpenChamber's own replace can leave that machine without Settings Sync; its saved choices stay, and Install puts it back.
 - **Address change mid-check.** A machine's address changing between the identity check and the next request in the same instant is not caught.
-- **Direct address only.** Every machine must be reachable directly (home network or VPN). Links that only offer the Private Relay are refused.
+- **Relay traffic.** A machine Settings Sync cannot reach directly is reached through OpenChamber's hosted Private Relay, end-to-end encrypted between the two machines.
 - **OpenChamber without a password.** Set a password on every OpenChamber that other machines on your network can reach. Without one, anyone on that network can use that OpenChamber fully, Settings Sync and the machines it manages included.
 - **Plain HTTP.** Settings Sync uses the same connections as OpenChamber's Remote Instances. Over plain `http://` anyone who can watch your network can read them; use HTTPS, or only a network you trust. Machine settings in the panel say so for every machine reached over plain HTTP.
 

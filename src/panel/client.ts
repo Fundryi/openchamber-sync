@@ -33,7 +33,6 @@ const MACHINE_MESSAGES = (name: string): Record<string, string> => ({
   unreachable: `${name} does not answer. Open OpenChamber on that machine, then try again.`,
   unauthorized: `${name} did not accept its saved connection. Check it in Settings → Remote Instances.`,
   identityMismatch: `${name} answers as a different machine now. Check it in Settings → Remote Instances.`,
-  relayOnly: `${name} can only be reached through the relay. Settings Sync needs your home network or VPN.`,
   unknownMachine: `${name} is no longer in the list.`,
   busy: 'Settings Sync is busy with another step. Try again in a moment.',
 });
@@ -93,7 +92,7 @@ export const stateOf = (answer: unknown): State | undefined => {
   const counts = isRecord(raw.counts) ? raw.counts : {};
   return readyOnly({
     ...(raw as unknown as State),
-    machines: (raw.machines as State['machines']).map((machine) => ({ ...machine, source: machine.source === 'app' ? 'app' : 'link', thisMachine: machine.thisMachine === true, copy: COPIES.includes(machine.copy) ? machine.copy : 'unknown', mainWindow: machine.mainWindow === 'desktop' ? 'desktop' : 'web', reach: machine.online === true ? 'direct' : machine.reach === 'relayOnly' ? 'relayOnly' : 'offline' })),
+    machines: (raw.machines as State['machines']).map((machine) => ({ ...machine, source: machine.source === 'app' ? 'app' : 'link', thisMachine: machine.thisMachine === true, copy: COPIES.includes(machine.copy) ? machine.copy : 'unknown', mainWindow: machine.mainWindow === 'desktop' ? 'desktop' : 'web', reach: machine.reach === 'relay' ? 'relay' : machine.online === true ? 'direct' : 'offline' })),
     appConnections: Array.isArray(raw.appConnections) ? raw.appConnections as State['appConnections'] : [],
     hiddenConnections: Array.isArray(raw.hiddenConnections) ? (raw.hiddenConnections as State['hiddenConnections']).filter((entry) => isRecord(entry) && typeof entry.key === 'string' && typeof entry.name === 'string') : [],
     managedBy: textOf(raw.managedBy),

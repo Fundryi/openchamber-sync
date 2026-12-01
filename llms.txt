@@ -1,0 +1,25 @@
+# Settings Sync for OpenChamber
+
+> Settings Sync is an OpenChamber extension that shows the OpenChamber settings of all your own machines side by side and copies a setting from one machine to another when you click. One machine runs the panel and manages the others; every other machine runs its own copy that reads and writes only its own settings. Nothing changes without a click. It has no server, account or cloud of its own.
+
+Install: in OpenChamber 2.8.1 or newer, open Settings → Extensions → Add, paste `https://github.com/Fundryi/openchamber-sync`, and approve "Run a local service". Other machines come from Settings → Remote Instances; press "Install Settings Sync there" on each. License: MIT.
+
+## Docs
+
+- [README](https://github.com/Fundryi/openchamber-sync/blob/main/README.md): overview, screenshots and every section below
+- [Install](https://github.com/Fundryi/openchamber-sync#install): numbered install steps, adding other machines, updating, and steps for an AI agent
+- [How it works](https://github.com/Fundryi/openchamber-sync#how-it-works): managing machine and copies, the parent, differences, Copy buttons, desktop app and browser rows versus phone rows, live update of open windows
+- [What syncs](https://github.com/Fundryi/openchamber-sync#what-syncs): categories, defaults, and what is never synced
+- [Security and privacy](https://github.com/Fundryi/openchamber-sync#security-and-privacy): who can reach your machines, where keys are kept, relay and HTTP notes
+- [FAQ](https://github.com/Fundryi/openchamber-sync#faq): common questions
+
+## Reference
+
+- [Known issues](https://github.com/Fundryi/openchamber-sync/blob/main/docs/known-issues.md): limits found in review and testing
+- [Setting catalog](https://github.com/Fundryi/openchamber-sync/blob/main/src/shared/catalog.ts): every synced setting, its category, and the never-synced list
+- [Extension manifest](https://github.com/Fundryi/openchamber-sync/blob/main/package.json): version, OpenChamber version range, panel, page and service declaration
+
+## Optional
+
+- [Scratch test harness](https://github.com/Fundryi/openchamber-sync/blob/main/tools/scratch/README.md): isolated OpenChamber instances for the end-to-end run
+- [OpenChamber](https://github.com/openchamber/openchamber): the app this extension runs in

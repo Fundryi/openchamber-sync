@@ -11,7 +11,10 @@ import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } fro
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
 import { createAvailability } from '../src/service/availability.ts';
-import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_ONLY, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
+import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
+import type { RelayInfo } from '../src/service/relay/crypto.ts';
+import { createRelays } from '../src/service/relay/relays.ts';
+import type { Tunnel, TunnelState } from '../src/service/relay/tunnel.ts';
 import { createHandler, STILL_WORKING } from '../src/service/routes.ts';
 import http from 'node:http';
 import type { State } from '../src/service/control.ts';
@@ -490,6 +493,61 @@ const world = async (t: TestContext) => {
     remotes.set(url, entry);
     return entry;
   };
+  const relayed = new Map<string, { url: string; delayMs?: number; down?: boolean; hang?: number; opened: number }>();
+  const relayTo = (serverId: string, url: string, options: { delayMs?: number; down?: boolean; hang?: number } = {}) => {
+    const route = { url, opened: 0, ...options };
+    relayed.set(serverId, route);
+    return route;
+  };
+  const relayInfo = (serverId: string): RelayInfo => ({ relayUrl: 'wss://relay.example/', serverId, hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } });
+  const openTunnel = (info: RelayInfo): Tunnel => {
+    const route = relayed.get(info.serverId);
+    if (route) route.opened += 1;
+    let state: TunnelState = 'connecting';
+    let active = 0;
+    const ready = new Promise<void>((resolve, reject) => setTimeout(() => {
+      if (!route || route.down) {
+        state = 'closed';
+        reject(Object.assign(new Error('relay closed the connection'), { code: 'RELAY_CLOSED' }));
+        return;
+      }
+      state = 'open';
+      resolve();
+    }, route?.delayMs ?? 0));
+    ready.catch(() => {});
+    return {
+      ready,
+      get state() {
+        return state;
+      },
+      get active() {
+        return active;
+      },
+      closeCode: undefined,
+      async fetch(path, init) {
+        await ready;
+        if (state !== 'open' || !route) throw Object.assign(new Error('relay closed the connection'), { code: 'RELAY_CLOSED' });
+        calls.push(`RELAY ${info.serverId} ${path}`);
+        if (route.hang) {
+          route.hang -= 1;
+          const signal = init?.signal;
+          return new Promise<Response>((_resolve, reject) => signal?.addEventListener('abort', () => {
+            state = 'closed';
+            reject(signal.reason);
+          }, { once: true }));
+        }
+        active += 1;
+        try {
+          return await doFetch(`${route.url}${path}`, init);
+        } finally {
+          active -= 1;
+        }
+      },
+      close() {
+        state = 'closed';
+      },
+    };
+  };
   const doFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const target = remotes.get(url.origin);
@@ -609,7 +667,7 @@ const world = async (t: TestContext) => {
     if (url.pathname === '/api/config/themes') return Response.json({ themes: [] });
     return Response.json({ location: { directory: '/x' }, data: [] });
   };
-  const control = async (options: { connections?: AppConnection[]; localFields?: Record<string, unknown>; redeem?: Parameters<typeof createControl>[0]['redeem']; signalMs?: { ready: number; changed: number }; gitUrl?: string; answerMs?: number; timeouts?: { health: number; bridge: number } } = {}) => {
+  const control = async (options: { connections?: AppConnection[]; localFields?: Record<string, unknown>; redeem?: Parameters<typeof createControl>[0]['redeem']; signalMs?: { ready: number; changed: number }; gitUrl?: string; answerMs?: number; timeouts?: { health: number; bridge: number }; relayReadyMs?: number } = {}) => {
     const dir = await tempDir(t);
     if (options.localFields) await fs.writeFile(path.join(dir, 'preferences.json'), prefs(options.localFields));
     const store = await openStore(path.join(dir, 'data'));
@@ -621,10 +679,12 @@ const world = async (t: TestContext) => {
     const logs: string[] = [];
     const waits: number[] = [];
     let connections = options.connections ?? [];
+    const relays = createRelays({ appVersion: VERSION, fetch: doFetch, open: openTunnel, ...(options.relayReadyMs ? { readyMs: options.relayReadyMs } : {}) });
     const made = createControl({
       store,
       secrets,
-      availability: createAvailability({ fetch: doFetch }),
+      availability: createAvailability({ fetch: relays.fetch }),
+      relays,
       peer,
       version: VERSION,
       controlName: 'Control PC',
@@ -661,7 +721,7 @@ const world = async (t: TestContext) => {
     };
     return { control: made, dir, store, secrets: map, peer, timers, fire, logs, waits, setConnections: (next: AppConnection[]) => { connections = next; } };
   };
-  return { remote, control, calls, remotes };
+  return { remote, control, calls, remotes, relayTo, relayInfo };
 };
 
 const LOCAL_URL = 'http://192.0.2.10:3000';
@@ -1433,14 +1493,14 @@ test('every Remote Instances entry becomes a machine on its own, hidden ones sta
   const c = await w.control({ localFields: { locale: 'de' }, connections: [
     { key: 'local', name: 'This PC', url: LOCAL_URL, token: local.token },
     { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token },
-    { key: 'mac', name: 'Mac', url: '', token: 'relay-token', serverId: 'relay-mac', relayOnly: true, relay: true },
+    { key: 'mac', name: 'Mac', url: '', token: 'relay-token', serverId: 'relay-mac' },
   ] });
   await c.control.start();
   let state = await c.control.state();
   assert.deepEqual(state.machines.map((machine) => [machine.name, machine.source, machine.copy]), [['This PC', 'app', 'ready'], ['Server', 'app', 'ready'], ['Mac', 'app', 'unknown']]);
   assert.deepEqual((await target.peer!.hello()).managedBy?.id, c.control.controlId());
   const mac = state.machines.find((machine) => machine.name === 'Mac')!;
-  assert.deepEqual([mac.online, mac.reach, mac.error], [false, 'relayOnly', RELAY_ONLY('Mac')]);
+  assert.deepEqual([mac.online, mac.reach, mac.error], [false, 'offline', 'Cannot reach Mac.']);
   assert.ok(!w.calls.some((call) => call.includes('relay-token')));
   assert.deepEqual(state.hiddenConnections, []);
   const server = state.machines.find((machine) => machine.name === 'Server')!;
@@ -1455,7 +1515,7 @@ test('every Remote Instances entry becomes a machine on its own, hidden ones sta
   assert.deepEqual(state.machines.map((machine) => [machine.name, machine.copy]), [['This PC', 'ready'], ['Mac', 'unknown'], ['Server', 'ready']]);
   assert.deepEqual(state.hiddenConnections, []);
   assert.equal((await c.control.show('gone') as { code?: string }).code, 'unknownConnection');
-  assert.equal(parseAppConnections({ desktopHosts: [{ id: 'mac', label: 'Mac', url: 'relay://x', clientToken: 't', relay: { serverId: 'abc', relayUrl: 'wss://relay.example', hostEncPubJwk: {} } }] })[0]!.relayOnly, true);
+  assert.deepEqual(parseAppConnections({ desktopHosts: [{ id: 'mac', label: 'Mac', url: 'relay://x', clientToken: 't', relay: { serverId: 'abc', relayUrl: 'wss://relay.example', hostEncPubJwk: {} } }] }), [{ key: 'mac', name: 'Mac', url: '', token: 't', serverId: 'abc' }]);
 });
 
 test('a device link that is cut off or not a device link at all gets a plain explanation', async () => {
@@ -1478,29 +1538,106 @@ test('a Remote Instances entry whose direct address is loopback counts as having
     { id: 'mixed', label: 'Mixed', url: 'http://192.0.2.41:3000', apiUrl: 'http://127.0.0.1:3000', clientToken: 'mixed-token' },
   ] });
   assert.deepEqual(parsed, [
-    { key: 'pc', name: 'PC', url: '', token: 'pc-token', serverId: 'srv-relay', relayOnly: true, relay: true },
-    { key: 'lan', name: 'Server', url: 'http://192.0.2.40:3000', token: 'srv-token', serverId: 'srv-relay', relay: true },
+    { key: 'pc', name: 'PC', url: '', token: 'pc-token', serverId: 'srv-relay', relay: { ...relay, relayUrl: 'wss://relay.example/' } },
+    { key: 'lan', name: 'Server', url: 'http://192.0.2.40:3000', token: 'srv-token', serverId: 'srv-relay', relay: { ...relay, relayUrl: 'wss://relay.example/' } },
     { key: 'mixed', name: 'Mixed', url: 'http://192.0.2.41:3000', token: 'mixed-token' },
   ]);
 });
 
-test('a machine the desktop app reaches only through the relay shows as relay only; one without a relay stays offline', async (t) => {
+test('a machine is reached directly while its address answers, through the relay otherwise, and offline only when neither answers', async (t) => {
   const w = await world(t);
-  const relayed = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const mac = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
   const plain = await w.remote('http://192.0.2.30:3000', { fields: { locale: 'en' } });
+  const route = w.relayTo(mac.serverId, REMOTE_URL);
   const c = await w.control({ connections: [
-    { key: 'mac', name: 'Mac', url: REMOTE_URL, token: relayed.token, serverId: relayed.serverId, relay: true },
+    { key: 'mac', name: 'Mac', url: REMOTE_URL, token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) },
     { key: 'nas', name: 'NAS', url: 'http://192.0.2.30:3000', token: plain.token },
   ] });
   await c.control.start();
   let state = await c.control.state();
-  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.reach]), [['Mac', 'direct'], ['NAS', 'direct']]);
-  relayed.down = true;
+  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.reach, machine.online]), [['Mac', 'direct', true], ['NAS', 'direct', true]]);
+  assert.equal(route.opened, 0);
+  c.setConnections([
+    { key: 'mac', name: 'Mac', url: 'http://192.0.2.99:3000', token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) },
+    { key: 'nas', name: 'NAS', url: 'http://192.0.2.30:3000', token: plain.token },
+  ]);
   plain.down = true;
   state = ok(await c.control.refresh());
-  const mac = state.machines.find((machine) => machine.name === 'Mac')!;
+  const reached = state.machines.find((machine) => machine.name === 'Mac')!;
   const nas = state.machines.find((machine) => machine.name === 'NAS')!;
-  assert.deepEqual([mac.online, mac.reach, mac.error], [false, 'relayOnly', RELAY_ONLY('Mac')]);
+  assert.deepEqual([reached.online, reached.reach, reached.plainHttp, reached.copy], [true, 'relay', false, 'ready']);
   assert.deepEqual([nas.online, nas.reach, nas.error], [false, 'offline', 'Cannot reach NAS.']);
+  assert.equal(route.opened, 1);
+  assert.ok(w.calls.includes(`RELAY ${mac.serverId} ${BRIDGE_PATH}`));
+  assert.ok(!w.calls.some((call) => call.startsWith('POST http://192.0.2.99:3000') && call.includes(mac.token)));
+});
+
+test('the relay only counts when its host is the machine the entry names, and a slow first relay connect answers in time and finishes later', async (t) => {
+  const w = await world(t);
+  const mac = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  w.relayTo(mac.serverId, REMOTE_URL, { delayMs: 400 });
+  const c = await w.control({ relayReadyMs: 100, connections: [{ key: 'mac', name: 'Mac', url: '', token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) }] });
+  const started = Date.now();
+  await c.control.start();
+  assert.ok(Date.now() - started < 2_000);
+  let state = await c.control.state();
+  let reached = state.machines[0]!;
+  assert.deepEqual([reached.online, reached.reach, reached.error], [false, 'relay', RELAY_CONNECTING_TEXT('Mac')]);
+  for (let tries = 0; tries < 40 && reached.copy !== 'ready'; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    reached = (await c.control.state()).machines[0]!;
+  }
+  assert.deepEqual([reached.online, reached.reach, reached.copy], [true, 'relay', 'ready']);
+  const other = await w.remote('http://192.0.2.31:3000', { fields: { locale: 'en' } });
+  w.relayTo('server-wrong', 'http://192.0.2.31:3000');
+  const d = await w.control({ connections: [{ key: 'odd', name: 'Odd', url: '', token: other.token, relay: w.relayInfo('server-wrong') }] });
+  await d.control.start();
+  state = await d.control.state();
+  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach, state.machines[0]!.error], [false, 'offline', 'This address now answers as a different machine. Remove it and add it again.']);
+  assert.ok(!w.calls.some((call) => call.includes(other.token)));
+});
+
+test('a slow request through the relay closes that connection and is retried once on a fresh one; only a failed relay connect counts the machine as down', async (t) => {
+  const w = await world(t);
+  const mac = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const route = w.relayTo(mac.serverId, REMOTE_URL);
+  const c = await w.control({ timeouts: { health: 300, bridge: 300 }, connections: [{ key: 'mac', name: 'Mac', url: '', token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) }] });
+  await c.control.start();
+  assert.equal((await c.control.state()).machines[0]!.reach, 'relay');
+  const opened = route.opened;
+  route.hang = 1;
+  let state = ok(await c.control.refresh());
+  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach], [true, 'relay']);
+  assert.equal(route.opened, opened + 1);
+  assert.ok(c.logs.some((line) => line.includes('trying once more on a fresh connection')));
+  route.hang = 2;
+  state = ok(await c.control.refresh());
+  assert.equal(state.machines[0]!.online, false);
+  state = ok(await c.control.refresh());
+  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach], [true, 'relay']);
+  route.down = true;
+  route.hang = 1;
+  const before = route.opened;
+  state = ok(await c.control.refresh());
+  assert.deepEqual([state.machines[0]!.online, state.machines[0]!.reach, state.machines[0]!.error], [false, 'offline', 'Cannot reach Mac.']);
+  const after = route.opened;
+  assert.ok(after > before);
+  route.down = false;
+  state = ok(await c.control.refresh());
+  assert.equal(state.machines[0]!.online, false);
+  assert.equal(route.opened, after);
+});
+
+test('adding a Remote Instances connection that is not listed yet reaches it through the relay when its direct address does not answer', async (t) => {
+  const w = await world(t);
+  const mac = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  w.relayTo(mac.serverId, REMOTE_URL);
+  const c = await w.control();
+  await c.control.start();
+  c.setConnections([{ key: 'mac', name: 'Mac', url: 'http://192.0.2.99:3000', token: mac.token, serverId: mac.serverId, relay: w.relayInfo(mac.serverId) }]);
+  const state = ok(await c.control.addApp('mac'));
+  const added = state.machines.find((machine) => machine.name === 'Mac')!;
+  assert.deepEqual([added.online, added.reach, added.copy], [true, 'relay', 'ready']);
+  assert.ok(!w.calls.some((call) => call.startsWith('POST http://192.0.2.99:3000')));
 });
 

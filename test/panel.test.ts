@@ -359,12 +359,10 @@ test('machines come from Remote Instances: the client reads hidden machines and 
   assert.ok(!answer.ok && answer.message === 'This link is incomplete. On that machine, press Copy again and paste the whole link.');
 });
 
-test('a relay-only machine reads Relay only, never Offline, and keeps its explanation', async () => {
-  assert.deepEqual([statusWord({ online: true }), statusWord({ online: false, reach: 'relayOnly' }), statusWord({ online: false, reach: 'offline' }), statusWord({ online: false })], ['Online', 'Relay only', 'Offline', 'Offline']);
-  const text = "Your desktop app reaches Mac through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On Mac, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.";
-  assert.equal(machineProblem({ name: 'Mac', error: text }), text);
-  const state = { ...fake(), machines: [{ id: 'm', name: 'Mac', online: false, isParent: false, source: 'app', thisMachine: false, copy: 'ready', reach: 'relayOnly', error: text }] };
+test('a machine reached through the relay reads Via relay without a warning; Offline only when neither route answers', async () => {
+  assert.deepEqual([statusWord({ online: true, reach: 'direct' }), statusWord({ online: true, reach: 'relay' }), statusWord({ online: false, reach: 'relay' }), statusWord({ online: false, reach: 'offline' }), statusWord({ online: false })], ['Online', 'Via relay', 'Via relay', 'Offline', 'Offline']);
+  const state = { ...fake(), machines: [{ id: 'm', name: 'Mac', online: true, isParent: false, source: 'app', thisMachine: false, copy: 'ready', reach: 'relay' }, { id: 'n', name: 'NAS', online: false, isParent: false, source: 'app', thisMachine: false, copy: 'ready', reach: 'relayOnly' }] };
   const read = await createClient(async () => ({ status: 200, body: JSON.stringify(state) })).state();
-  assert.ok(read.ok && read.value.machines[0]!.reach === 'relayOnly');
+  assert.ok(read.ok);
+  assert.deepEqual(read.value.machines.map((machine) => machine.reach), ['relay', 'offline']);
 });
-

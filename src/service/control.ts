@@ -9,6 +9,10 @@ import { CATEGORY_IDS, cellOf, computeDifferences, computerIdOf, defaultCategori
 import type { Follow, MainWindow, Row, Values } from './differences.ts';
 import { machineText } from './names.ts';
 import { parsePairingLink, redeemPairing, TransportError } from './pairing.ts';
+import type { RelayInfo } from './relay/crypto.ts';
+import { createRelays, RELAY_CONNECTING, RELAY_REFUSED, RELAY_UNAVAILABLE } from './relay/relays.ts';
+import type { Relays } from './relay/relays.ts';
+import type { Tunnel } from './relay/tunnel.ts';
 import { newClaimKey, PEER_PATHS } from './peer.ts';
 import type { Hello, Peer, Received, WriteAnswer } from './peer.ts';
 import { BRIDGE_BODY_MAX, callBridge, OTHER_MACHINE, readDeviceLabel, readIdentity, revokeOwnDevice, installPackage } from './reader.ts';
@@ -26,7 +30,9 @@ export const CHOOSE_PARENT = 'Choose a parent machine in Settings Sync.';
 export const NEEDS_ATTENTION = 'A machine needs attention. Open Settings Sync.';
 export const FROM_REMOTE_INSTANCES = 'Name and connection come from Settings → Remote Instances.';
 export const THIS_MACHINE_TEXT = 'This is the machine Settings Sync runs on. It cannot be removed.';
-export const RELAY_ONLY = (name: string): string => `Your desktop app reaches ${name} through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On ${name}, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.`;
+export const RELAY_CONNECTING_TEXT = (name: string): string => `Connecting to ${name} through OpenChamber's relay.`;
+const DIRECT_RECHECK_MS = 2 * 60_000;
+export const RELAY_RETRY_MS = 4_000;
 const SERVER_ID_MS = 5 * 60_000;
 const NOTICE_MS = 60 * 60_000;
 const LABEL_MS = 10 * 60_000;
@@ -55,7 +61,7 @@ export interface MachineView {
   deviceLabel?: string;
   mainWindow: MainWindow;
   plainHttp: boolean;
-  reach: 'direct' | 'relayOnly' | 'offline';
+  reach: 'direct' | 'relay' | 'offline';
 }
 export interface AppConnectionView { key: string; name: string; added: boolean }
 export interface State {
@@ -87,6 +93,8 @@ export interface ControlDeps {
   packageZip: () => Promise<Buffer>;
   gitUrl?: string;
   fetch?: typeof fetch;
+  relays?: Relays;
+  openTunnel?: (info: RelayInfo) => Tunnel;
   redeem?: typeof redeemPairing;
   readConnections?: () => Promise<AppConnection[]>;
   needsConfiguration?: (message: string | null) => Promise<unknown>;
@@ -135,7 +143,8 @@ export const fitsBridge = (path: string, payload: unknown): boolean => {
 };
 
 export const createControl = (deps: ControlDeps) => {
-  const doFetch = deps.fetch ?? fetch;
+  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, ...(deps.openTunnel ? { open: deps.openTunnel } : {}), log: deps.log });
+  const doFetch = relays.fetch;
   const redeem = deps.redeem ?? redeemPairing;
   const newKey = deps.newKey ?? newClaimKey;
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -157,6 +166,8 @@ export const createControl = (deps: ControlDeps) => {
   const timedNotices = new Map<string, { at: number; tone: Tone; text: string }>();
   const labels = new Map<string, { at: number; label?: string }>();
   const runtimes = new Map<string, string>();
+  const routes = new Map<string, 'direct' | 'relay'>();
+  const directTried = new Map<string, number>();
   const downUntil = new Map<string, number>();
   const answerMs = deps.answerMs ?? ANSWER_MS;
   const readConnections = deps.readConnections ?? (async () => []);
@@ -189,13 +200,20 @@ export const createControl = (deps: ControlDeps) => {
 
   const isDown = (url: string): boolean => (downUntil.get(url) ?? 0) > deps.now();
   const noteDown = (url: string, failure: Failure): void => {
+    if (relays.isRelayUrl(url)) {
+      if (failure.cause === RELAY_UNAVAILABLE || failure.cause === RELAY_REFUSED) downUntil.set(url, deps.now() + DOWN_MS);
+      return;
+    }
     if (failure.cause === 'TimeoutError' || failure.cause === 'recent') downUntil.set(url, deps.now() + DOWN_MS);
   };
 
-  const identityOf = async (id: string, name: string, url: string): Promise<Awaited<ReturnType<typeof readIdentity>>> => {
+  const identityOf = async (id: string, name: string, url: string, retry = true): Promise<Awaited<ReturnType<typeof readIdentity>>> => {
     if (isDown(url)) return { ok: false, code: 'unreachable', error: `Cannot reach ${name}.`, cause: 'recent' };
     let identity = await readIdentity(doFetch, { name, url }, stopSignal.signal, deps.timeouts?.health);
-    if (!identity.ok && identity.code === 'unreachable' && !stopping) {
+    if (!identity.ok && identity.cause === 'TimeoutError' && relays.isRelayUrl(url) && !stopping) {
+      deps.log(`health of ${id} timed out through the relay; trying once more on a fresh connection`);
+      identity = await readIdentity(doFetch, { name, url }, stopSignal.signal, RELAY_RETRY_MS);
+    } else if (!identity.ok && identity.code === 'unreachable' && !stopping && retry && identity.cause !== RELAY_CONNECTING) {
       const timedOut = identity.cause === 'TimeoutError';
       deps.log(`health of ${id} failed: ${identity.cause ?? 'unknown'}${timedOut ? '' : '; trying once more in 2 s'}`);
       if (!timedOut) {
@@ -208,28 +226,33 @@ export const createControl = (deps: ControlDeps) => {
     return identity;
   };
 
-  const targetOf = async (id: string): Promise<Target | Failure> => {
-    const record = machine(id);
-    if (!record) return { ok: false, code: 'failed', error: 'That machine is not in the list any more.' };
-    let url: string;
-    let bearer: string;
-    let expected = record.serverId;
+  interface Reach { direct: string; relay?: RelayInfo; bearer: string; expected?: string }
+
+  const reachOf = async (record: MachineRecord): Promise<Reach | Failure> => {
     if (record.source === 'app') {
       const connection = connections.find((entry) => entry.key === record.appKey);
       if (!connection) return { ok: false, code: 'failed', error: `${record.name} is not in Settings → Remote Instances any more.` };
-      if (connection.relayOnly) return { ok: false, code: 'failed', error: RELAY_ONLY(connection.name) };
-      ({ url, token: bearer } = connection);
-      expected = connection.serverId ?? expected;
-    } else {
-      const secret = await secretOf(secretNameOf(id), id);
-      if (secret && 'ok' in secret) return secret;
-      if (!secret) return { ok: false, code: 'unauthorized', error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
-      ({ url, bearer } = secret);
+      const expected = connection.relay?.serverId ?? connection.serverId ?? record.serverId;
+      return { direct: connection.url, bearer: connection.token, ...(connection.relay ? { relay: connection.relay } : {}), ...(expected === undefined ? {} : { expected }) };
     }
-    if (expected === undefined && record.source === 'app') {
-      const identity = await identityOf(id, record.name, url);
-      if (!identity.ok) return identity;
-      runtimes.set(id, identity.runtime ?? 'web');
+    return linkReach(record);
+  };
+
+  const linkReach = async (record: MachineRecord): Promise<Reach | Failure> => {
+    const secret = await secretOf(secretNameOf(record.id), record.id);
+    if (secret && 'ok' in secret) return secret;
+    if (!secret) return { ok: false, code: 'unauthorized', error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
+    const expected = secret.relay?.serverId ?? record.serverId;
+    return { direct: secret.url, bearer: secret.bearer, ...(secret.relay ? { relay: secret.relay } : {}), ...(expected === undefined ? {} : { expected }) };
+  };
+
+  const verify = async (record: MachineRecord, url: string, expected: string | undefined, retry: boolean): Promise<{ ok: true } | Failure> => {
+    const id = record.id;
+    if (expected === undefined && record.source !== 'app') return { ok: true };
+    const identity = await identityOf(id, record.name, url, retry);
+    if (!identity.ok) return identity;
+    runtimes.set(id, identity.runtime ?? 'web');
+    if (expected === undefined) {
       if (identity.serverId !== undefined && machine(id)) {
         const learned = identity.serverId;
         await deps.store.update((draft) => {
@@ -237,18 +260,46 @@ export const createControl = (deps: ControlDeps) => {
           if (entry && entry.serverId === undefined) entry.serverId = learned;
         });
       }
+      return { ok: true };
     }
-    if (expected !== undefined) {
+    if (identity.serverId !== expected || (record.serverId !== undefined && identity.serverId !== record.serverId)) return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
+    return { ok: true };
+  };
+
+  const routeTo = async (record: MachineRecord, reach: Reach): Promise<Target | Failure> => {
+    const id = record.id;
+    const chosen = (url: string, via: 'direct' | 'relay'): Target => {
+      if (routes.get(id) !== via) deps.log(`${id} is reached ${via === 'relay' ? 'through the relay' : 'directly'}`);
+      routes.set(id, via);
+      return { id, name: record.name, url, bearer: reach.bearer };
+    };
+    if (!reach.relay) {
+      if (!reach.direct) return { ok: false, code: 'unreachable', error: `Cannot reach ${record.name}.` };
       if (mismatched.has(id)) return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
-      const identity = await identityOf(id, record.name, url);
-      if (!identity.ok) return identity;
-      runtimes.set(id, identity.runtime ?? 'web');
-      if (identity.serverId !== expected || (record.serverId !== undefined && identity.serverId !== record.serverId)) {
-        mismatched.add(id);
-        return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
+      const checked = await verify(record, reach.direct, reach.expected, true);
+      if (!checked.ok) {
+        if (checked.code === 'otherMachine') mismatched.add(id);
+        return checked;
       }
+      return chosen(reach.direct, 'direct');
     }
-    return { id, name: record.name, url, bearer };
+    if (reach.direct && (routes.get(id) !== 'relay' || deps.now() - (directTried.get(id) ?? 0) >= DIRECT_RECHECK_MS)) {
+      directTried.set(id, deps.now());
+      const checked = await verify(record, reach.direct, reach.expected, false);
+      if (checked.ok) return chosen(reach.direct, 'direct');
+    }
+    const relayUrl = relays.urlFor(reach.relay);
+    const checked = await verify(record, relayUrl, reach.expected, false);
+    if (!checked.ok) return checked;
+    return chosen(relayUrl, 'relay');
+  };
+
+  const targetOf = async (id: string): Promise<Target | Failure> => {
+    const record = machine(id);
+    if (!record) return { ok: false, code: 'failed', error: 'That machine is not in the list any more.' };
+    const reach = await reachOf(record);
+    if ('ok' in reach) return reach;
+    return routeTo(record, reach);
   };
 
   const mainWindowOf = (id: string): MainWindow => {
@@ -266,7 +317,7 @@ export const createControl = (deps: ControlDeps) => {
     return secret && !('ok' in secret) ? secret.bearer : undefined;
   };
 
-  const bridgeOnce = (target: Target, path: string, payload: unknown): Promise<BridgeAnswer> => callBridge(doFetch, target, peerRequest(path, payload), stopSignal.signal, deps.timeouts?.bridge);
+  const bridgeOnce = (target: Target, path: string, payload: unknown, timeoutMs = deps.timeouts?.bridge): Promise<BridgeAnswer> => callBridge(doFetch, target, peerRequest(path, payload), stopSignal.signal, timeoutMs);
 
   const bridgeTo = async (target: Target, path: string, payload: unknown, mode: 'read' | 'write' = 'read'): Promise<BridgeAnswer> => {
     if (isDown(target.url)) return { ok: false, code: 'unreachable', error: `Cannot reach ${target.name}.`, cause: 'recent' };
@@ -274,7 +325,11 @@ export const createControl = (deps: ControlDeps) => {
     if (first.ok || first.code !== 'unreachable' || stopping) return first;
     const failure = first as Failure;
     noteDown(target.url, failure);
-    const again = failure.cause !== 'TimeoutError' && (mode === 'read' || failure.notSent === true);
+    if (mode === 'read' && failure.cause === 'TimeoutError' && relays.isRelayUrl(target.url)) {
+      deps.log(`bridge ${path} to ${target.id || 'new machine'} timed out through the relay; trying once more on a fresh connection`);
+      return bridgeOnce(target, path, payload, RELAY_RETRY_MS);
+    }
+    const again = failure.cause !== 'TimeoutError' && failure.cause !== RELAY_CONNECTING && failure.cause !== RELAY_UNAVAILABLE && failure.cause !== RELAY_REFUSED && (mode === 'read' || failure.notSent === true);
     deps.log(`bridge ${path} to ${target.id || 'new machine'} failed: ${failure.cause ?? 'unknown'}${again ? '; trying once more in 2 s' : ''}`);
     if (!again) return first;
     await wait(RETRY_MS);
@@ -390,15 +445,15 @@ export const createControl = (deps: ControlDeps) => {
     return {
       machines: current.machines.map((item): MachineView => {
         const read = reads.get(item.id);
-        const connection = item.source === 'app' ? connections.find((entry) => entry.key === item.appKey) : undefined;
         const online = read?.reachable === true;
-        const relayOnly = !online && connection?.relay === true && (connection.relayOnly === true || read?.failure?.code === 'unreachable');
-        const error = relayOnly ? RELAY_ONLY(item.name) : read?.failure?.error;
+        const viaRelay = routes.get(item.id) === 'relay';
+        const connecting = !online && read?.failure?.cause === RELAY_CONNECTING;
+        const error = connecting ? RELAY_CONNECTING_TEXT(item.name) : read?.failure?.error;
         return {
           id: item.id,
           name: item.name,
           online,
-          reach: online ? 'direct' : relayOnly ? 'relayOnly' : 'offline',
+          reach: connecting || (online && viaRelay) ? 'relay' : online ? 'direct' : 'offline',
           ...(error ? { error } : {}),
           isParent: item.id === current.parentId,
           ...(read?.values !== undefined ? { lastReadAt: read.at } : {}),
@@ -409,7 +464,7 @@ export const createControl = (deps: ControlDeps) => {
           ...(read?.managedBy === undefined ? {} : { managedBy: read.managedBy }),
           ...(labels.get(item.id)?.label === undefined || isLocal(item) ? {} : { deviceLabel: labels.get(item.id)!.label! }),
           mainWindow: mainWindowOf(item.id),
-          plainHttp: !isLocal(item) && isPlainHttp(urlOf(item)),
+          plainHttp: !isLocal(item) && !viaRelay && isPlainHttp(urlOf(item)),
         };
       }),
       ...(current.parentId === undefined ? {} : { parentId: current.parentId }),
@@ -659,12 +714,10 @@ export const createControl = (deps: ControlDeps) => {
     const secret = await secretOf(secretNameOf(record.id), record.id);
     if (secret && 'ok' in secret) return secret;
     if (!secret) return undefined;
-    if (record.serverId !== undefined) {
-      const identity = await identityOf(record.id, record.name, secret.url);
-      if (!identity.ok) return identity;
-      if (identity.serverId !== record.serverId) return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
-    }
-    return { target: { id: record.id, name: record.name, url: secret.url, bearer: secret.bearer }, ...(secret.deviceId === undefined ? {} : { deviceId: secret.deviceId }) };
+    const expected = secret.relay?.serverId ?? record.serverId;
+    const target = await routeTo({ ...record, source: 'link' }, { direct: secret.url, bearer: secret.bearer, ...(secret.relay ? { relay: secret.relay } : {}), ...(expected === undefined ? {} : { expected }) });
+    if ('ok' in target) return target;
+    return { target, ...(secret.deviceId === undefined ? {} : { deviceId: secret.deviceId }) };
   };
 
   const revokeLink = async (record: MachineRecord): Promise<void> => {
@@ -679,6 +732,8 @@ export const createControl = (deps: ControlDeps) => {
   const forget = (id: string): void => {
     reads.delete(id);
     runtimes.delete(id);
+    routes.delete(id);
+    directTried.delete(id);
     labels.delete(id);
     selfIds.delete(id);
     mismatched.delete(id);
@@ -703,19 +758,19 @@ export const createControl = (deps: ControlDeps) => {
     if (early) return refusal('alreadyAdded', `This machine is already in the list as ${early.name}.`);
     let redeemed;
     try {
-      redeemed = await redeem(input.link, { signal: stopSignal.signal, fetch: doFetch, timeoutMs: 6_000 });
+      redeemed = await redeem(input.link, { signal: stopSignal.signal, fetch: doFetch, timeoutMs: 6_000, relayUrlFor: relays.urlFor, warm: relays.warm });
     } catch (error) {
       if (error instanceof TransportError) {
-        if (error.code === 'RelayOnly') return refusal('relayOnly', 'This link only works through the OpenChamber relay. Settings Sync needs a direct address: the machine must be reachable on the home network or through a VPN.');
         if (error.code === 'BadLink') return refusal('badLink', error.message);
         if (error.code === 'Unreachable' || error.code === 'Stopped') return refusal('unreachable', 'The machine did not answer. Check that it is on and reachable from here, then create a new device link and try again.');
         return refusal('unauthorized', 'The machine refused the link. It may be used or expired. Create a new device link and try again.');
       }
       throw error;
     }
+    const direct = redeemed.direct ?? (relays.isRelayUrl(redeemed.url) ? undefined : redeemed.url);
     const fallback = (() => {
       try {
-        return new URL(redeemed.url).hostname;
+        return direct ? new URL(direct).hostname : 'Machine';
       } catch {
         return 'Machine';
       }
@@ -728,13 +783,13 @@ export const createControl = (deps: ControlDeps) => {
     const probe = await bridgeTo({ id: '', name, url: redeemed.url, bearer: redeemed.bearer }, PEER_PATHS.hello, {});
     if (!probe.ok && probe.code === 'unauthorized') return refusal('unauthorized', 'The machine accepted the link but then refused it. Create a new device link and try again.');
     if (!probe.ok && probe.code === 'unreachable') return refusal('unreachable', 'The machine accepted the link but then did not answer. Check that it is reachable from here, then try again with a new device link.');
-    const late = duplicate(redeemed.url, serverId);
+    const late = duplicate(direct, serverId);
     if (late) return refusal('alreadyAdded', `This machine is already in the list as ${late.name}.`);
     const id = deps.newId();
-    await deps.secrets.set(secretNameOf(id), { url: redeemed.url, bearer: redeemed.bearer, deviceId: redeemed.deviceId });
+    await deps.secrets.set(secretNameOf(id), { url: direct ?? '', bearer: redeemed.bearer, deviceId: redeemed.deviceId, ...(redeemed.relay ? { relay: redeemed.relay } : {}) });
     try {
       await deps.store.update((draft) => {
-        draft.machines.push({ id, name, url: redeemed.url, ...(serverId ? { serverId } : {}), addedAt: deps.now(), source: 'link' });
+        draft.machines.push({ id, name, url: direct ?? '', ...(serverId ? { serverId } : {}), addedAt: deps.now(), source: 'link' });
         draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
         history(draft, `Added ${name}.`, { kind: 'machineAdded', to: id });
       });
@@ -785,8 +840,14 @@ export const createControl = (deps: ControlDeps) => {
       return answer();
     }
     if (known) return refusal('alreadyAdded', `This machine is already in the list as ${known.name}.`);
-    const identity = await readIdentity(doFetch, { name: connection.name, url: connection.url }, stopSignal.signal, deps.timeouts?.health);
-    if (!identity.ok) return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
+    let url = connection.url;
+    let identity = url ? await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health) : undefined;
+    const expectedId = connection.relay?.serverId ?? connection.serverId;
+    if (connection.relay && (!identity?.ok || identity.serverId !== expectedId)) {
+      url = relays.urlFor(connection.relay);
+      identity = await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health);
+    }
+    if (!identity?.ok) return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
     if (connection.serverId !== undefined && identity.serverId !== connection.serverId) return refusal('identityMismatch', `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
     const serverId = identity.serverId;
     const twin = twinOf(connection, serverId);
@@ -797,7 +858,7 @@ export const createControl = (deps: ControlDeps) => {
     }
     if (twin) return refusal('alreadyAdded', `This machine is already in the list as ${twin.name}.`);
     if (key !== LOCAL_KEY) {
-      const probe = await bridgeTo({ id: '', name: connection.name, url: connection.url, bearer: connection.token }, PEER_PATHS.hello, {});
+      const probe = await bridgeTo({ id: '', name: connection.name, url, bearer: connection.token }, PEER_PATHS.hello, {});
       if (!probe.ok && probe.code === 'unauthorized') return refusal('unauthorized', `${connection.name} refused the connection from Remote Instances. Connect it again there.`);
       if (!probe.ok && probe.code === 'unreachable') return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
     }
@@ -814,9 +875,13 @@ export const createControl = (deps: ControlDeps) => {
   };
 
   const addApp = (key: string): Promise<Answer> => exclusive(async () => {
+    if (!data().machines.some((item) => item.appKey === key)) await syncConnections();
     if (data().hiddenKeys.includes(key) && connections.some((entry) => entry.key === key)) return showInner(key);
     const existing = data().machines.find((item) => item.appKey === key);
-    if (existing) return answer();
+    if (existing) {
+      if (!reads.has(existing.id)) await readAll([existing.id]);
+      return answer();
+    }
     return addAppInner(key);
   });
 
@@ -1252,6 +1317,10 @@ export const createControl = (deps: ControlDeps) => {
     return answer();
   };
 
+  relays.onReady(() => {
+    if (!stopping) void poll();
+  });
+
   const schedule = (): void => {
     if (stopping) return;
     pollCancel = deps.setTimer(() => {
@@ -1271,6 +1340,7 @@ export const createControl = (deps: ControlDeps) => {
       for (const cancel of timers) cancel();
       timers.clear();
       stopSignal.abort();
+      relays.close();
       await Promise.race([Promise.all([queue, polling]), new Promise((resolve) => setTimeout(resolve, 5_000))]);
     },
     controlId,

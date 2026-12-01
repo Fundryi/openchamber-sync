@@ -1,3 +1,6 @@
+import { relayInfoOf } from './relay/crypto.ts';
+import type { RelayInfo } from './relay/crypto.ts';
+
 export type TransportCode = 'BadLink' | 'RelayOnly' | 'RedeemFailed' | 'Unreachable' | 'Stopped';
 
 export class TransportError extends Error {
@@ -10,12 +13,14 @@ export class TransportError extends Error {
   }
 }
 
-export interface PairingCandidate { url: string; kind: 'direct' | 'relay' }
+export interface PairingCandidate { url: string; kind: 'direct' | 'relay'; relay?: RelayInfo }
 export interface PairingLink { candidates: PairingCandidate[]; pairingId: string; secret: string; serverId?: string }
-export interface RedeemOptions { fetch?: typeof fetch; label?: string; timeoutMs?: number; signal?: AbortSignal }
+export interface RedeemOptions { fetch?: typeof fetch; label?: string; timeoutMs?: number; relayTimeoutMs?: number; signal?: AbortSignal; relayUrlFor?: (info: RelayInfo) => string; warm?: (info: RelayInfo) => void }
+export interface Redeemed { url: string; direct?: string; relay?: RelayInfo; bearer: string; deviceId: string }
 
 const MAX_LINK_CHARS = 16_384;
 const REDEEM_TIMEOUT_MS = 6_000;
+const REDEEM_RELAY_TIMEOUT_MS = 9_000;
 const DEFAULT_PRIORITY = 100;
 const CLIENT_LABEL = 'Settings Sync';
 
@@ -39,12 +44,6 @@ const normalizeUrl = (value: unknown, protocols: string[]): string | undefined =
 };
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
-
-const isEcKey = (value: unknown): boolean => {
-  if (!value || typeof value !== 'object') return false;
-  const key = value as Record<string, unknown>;
-  return key.kty === 'EC' && key.crv === 'P-256' && text(key.x) !== '' && text(key.y) !== '';
-};
 
 export const parsePairingLink = (link: string): PairingLink => {
   const trimmed = trimNoise(String(link));
@@ -84,28 +83,32 @@ export const parsePairingLink = (link: string): PairingLink => {
       const url = normalizeUrl(candidate.url, ['http:', 'https:']);
       if (url) ranked.push({ url, kind: 'direct', priority });
     } else if (candidate.type === 'relay') {
-      const url = normalizeUrl(candidate.relayUrl, ['ws:', 'wss:']);
-      const serverId = text(candidate.serverId);
-      if (url && serverId && isEcKey(candidate.hostEncPubJwk)) ranked.push({ url, kind: 'relay', priority, serverId });
+      const relay = relayInfoOf(candidate);
+      if (relay) ranked.push({ url: relay.relayUrl, kind: 'relay', priority, serverId: relay.serverId, relay });
     }
   }
   if (ranked.length === 0) throw badLink('no address to reach the server');
   ranked.sort((a, b) => a.priority - b.priority);
   const serverId = ranked.find((candidate) => candidate.serverId)?.serverId;
-  return { candidates: ranked.map(({ url, kind }) => ({ url, kind })), pairingId, secret, ...(serverId ? { serverId } : {}) };
+  return { candidates: ranked.map(({ url, kind, relay }) => ({ url, kind, ...(relay ? { relay } : {}) })), pairingId, secret, ...(serverId ? { serverId } : {}) };
 };
 
-export const redeemPairing = async (link: string, options: RedeemOptions = {}): Promise<{ url: string; bearer: string; deviceId: string }> => {
+export const redeemPairing = async (link: string, options: RedeemOptions = {}): Promise<Redeemed> => {
   const parsed = parsePairingLink(link);
-  const direct = parsed.candidates.filter((candidate) => candidate.kind === 'direct');
-  if (direct.length === 0) throw new TransportError('RelayOnly', 'This pairing link only offers the OpenChamber relay. Settings Sync needs a direct address (home network or VPN); create the link where one is available.');
+  const relay = parsed.candidates.find((candidate) => candidate.relay)?.relay;
+  const usable = parsed.candidates.filter((candidate) => candidate.kind === 'direct' || (candidate.relay && options.relayUrlFor));
+  if (usable.length === 0) throw new TransportError('RelayOnly', 'This pairing link only offers the OpenChamber relay, and the relay is not available here.');
+  if (relay && options.relayUrlFor) options.warm?.(relay);
   const doFetch = options.fetch ?? fetch;
   const label = options.label ?? CLIENT_LABEL;
   const tried: string[] = [];
   const stopped = () => new TransportError('Stopped', 'Pairing was stopped because the sync service is stopping.');
-  for (const { url } of direct) {
+  for (const candidate of usable) {
     if (options.signal?.aborted) throw stopped();
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? REDEEM_TIMEOUT_MS);
+    const viaRelay = candidate.kind === 'relay' && candidate.relay !== undefined && options.relayUrlFor !== undefined;
+    const url = viaRelay ? options.relayUrlFor!(candidate.relay!) : candidate.url;
+    const where = viaRelay ? 'the relay' : new URL(url).origin;
+    const timeout = AbortSignal.timeout(viaRelay ? options.relayTimeoutMs ?? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
     try {
       const response = await doFetch(`${url}/api/client-auth/pairing/redeem`, {
         method: 'POST',
@@ -118,11 +121,11 @@ export const redeemPairing = async (link: string, options: RedeemOptions = {}): 
       const bearer = text(body?.clientToken);
       const deviceId = text(body?.client?.id);
       if (options.signal?.aborted) throw stopped();
-      if (response.ok && bearer && deviceId) return { url, bearer, deviceId };
-      tried.push(`${new URL(url).origin}: HTTP ${response.status}`);
+      if (response.ok && bearer && deviceId) return { url, ...(viaRelay ? {} : { direct: url }), ...(relay ? { relay } : {}), bearer, deviceId };
+      tried.push(`${where}: HTTP ${response.status}`);
     } catch (error) {
       if (options.signal?.aborted) throw error instanceof TransportError ? error : stopped();
-      tried.push(`${new URL(url).origin}: no answer`);
+      tried.push(`${where}: no answer`);
     }
   }
   if (tried.every((entry) => entry.endsWith(': no answer'))) throw new TransportError('Unreachable', `No address in the pairing link answered (${tried.join('; ')}). Check that the machine is on and reachable from here.`);

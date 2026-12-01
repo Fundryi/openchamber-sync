@@ -195,7 +195,7 @@ export const plainText = (text: string | undefined, fallback: string, names: rea
   return CODE_LIKE.some((pattern) => pattern.test(checked)) ? fallback : mapped;
 };
 
-export const statusWord = (machine: Pick<Machine, 'online' | 'reach'>): string => (machine.online ? 'Online' : machine.reach === 'relayOnly' ? 'Relay only' : 'Offline');
+export const statusWord = (machine: Pick<Machine, 'online' | 'reach'>): string => (machine.reach === 'relay' ? 'Via relay' : machine.online ? 'Online' : 'Offline');
 
 export const machineProblem = (machine: Pick<Machine, 'name' | 'error'>): string | undefined => {
   if (machine.error === undefined) return undefined;

@@ -1,5 +1,5 @@
 // src/service/main.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes3 } from "node:crypto";
 import http from "node:http";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -228,6 +228,130 @@ var machineText = (value, allowEmpty) => {
   return trimmed === "" && !allowEmpty ? undefined : trimmed;
 };
 
+// src/service/relay/crypto.ts
+var PROTOCOL_VERSION = 1;
+var HKDF_INFO = "openchamber-relay-v1";
+var FRAME_VERSION = 1;
+var IV_BYTES = 12;
+var HEADER_BYTES = 1 + IV_BYTES;
+var TAG_BYTES = 16;
+var NONCE_BYTES = 16;
+var MAX_PLAINTEXT_BYTES = 64 * 1024;
+var ECDH = { name: "ECDH", namedCurve: "P-256" };
+var SERVER_ID = /^[A-Za-z0-9_-]{1,128}$/;
+var subtle = () => globalThis.crypto.subtle;
+var text = (value) => typeof value === "string" ? value.trim() : "";
+var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var ecKeyOf = (value) => {
+  if (!isRecord(value) || value.kty !== "EC" || value.crv !== "P-256")
+    return;
+  const x = text(value.x);
+  const y = text(value.y);
+  return x && y ? { kty: "EC", crv: "P-256", x, y } : undefined;
+};
+var relayInfoOf = (value) => {
+  if (!isRecord(value))
+    return;
+  const serverId = text(value.serverId);
+  const hostEncPubJwk = ecKeyOf(value.hostEncPubJwk);
+  let relayUrl;
+  try {
+    const url = new URL(text(value.relayUrl));
+    if (url.protocol !== "wss:" && url.protocol !== "ws:" || url.username || url.password)
+      return;
+    url.hash = "";
+    relayUrl = url.toString();
+  } catch {
+    return;
+  }
+  return SERVER_ID.test(serverId) && hostEncPubJwk ? { relayUrl, serverId, hostEncPubJwk } : undefined;
+};
+var randomBytes = (length) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+var directionKeys = async (own, host, nonce) => {
+  const shared = await subtle().deriveBits({ name: "ECDH", public: host }, own, 256);
+  const hkdf = await subtle().importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+  const material = new Uint8Array(await subtle().deriveBits({ name: "HKDF", hash: "SHA-256", salt: nonce, info: new TextEncoder().encode(HKDF_INFO) }, hkdf, 512));
+  const aes = (bytes) => subtle().importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  return { up: await aes(material.slice(0, 32)), down: await aes(material.slice(32)) };
+};
+var sealer = (key) => {
+  const prefix = randomBytes(4);
+  let counter = 0n;
+  return async (plain) => {
+    if (plain.length > MAX_PLAINTEXT_BYTES)
+      throw new Error("relay frame too large");
+    counter += 1n;
+    const iv = new Uint8Array(IV_BYTES);
+    iv.set(prefix, 0);
+    new DataView(iv.buffer).setBigUint64(4, counter);
+    const sealed = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv }, key, new Uint8Array(plain)));
+    const frame = new Uint8Array(HEADER_BYTES + sealed.length);
+    frame[0] = FRAME_VERSION;
+    frame.set(iv, 1);
+    frame.set(sealed, HEADER_BYTES);
+    return frame;
+  };
+};
+var opener = (key) => {
+  let last = 0n;
+  return async (frame) => {
+    if (frame.length < HEADER_BYTES + TAG_BYTES || frame[0] !== FRAME_VERSION)
+      throw new Error("relay frame unreadable");
+    const iv = frame.slice(1, HEADER_BYTES);
+    const counter = new DataView(iv.buffer).getBigUint64(4);
+    if (counter !== last + 1n)
+      throw new Error("relay frame out of order");
+    let plain;
+    try {
+      plain = await subtle().decrypt({ name: "AES-GCM", iv }, key, frame.slice(HEADER_BYTES));
+    } catch {
+      throw new Error("relay frame failed to decrypt");
+    }
+    last = counter;
+    return new Uint8Array(plain);
+  };
+};
+var startHandshake = async (hostKey, flowControl) => {
+  const host = await subtle().importKey("jwk", { ...hostKey, ext: true }, ECDH, true, []);
+  const own = await subtle().generateKey(ECDH, true, ["deriveBits"]);
+  const exported = await subtle().exportKey("jwk", own.publicKey);
+  const nonce = randomBytes(NONCE_BYTES);
+  const hello = JSON.stringify({
+    t: "hello",
+    v: PROTOCOL_VERSION,
+    clientPubJwk: { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y },
+    nonce: Buffer.from(nonce).toString("base64url"),
+    ...flowControl ? { flowControl: true } : {}
+  });
+  return {
+    hello,
+    async finish() {
+      const keys = await directionKeys(own.privateKey, host, nonce);
+      return { seal: sealer(keys.up), open: opener(keys.down) };
+    }
+  };
+};
+var readyOf = (raw) => {
+  try {
+    const message = JSON.parse(raw);
+    if (!isRecord(message) || message.t !== "ready" || message.v !== PROTOCOL_VERSION)
+      return;
+    return { batch: message.batch === true, flowControl: message.flowControl === true };
+  } catch {
+    return;
+  }
+};
+var retireOf = (raw) => {
+  try {
+    const message = JSON.parse(raw);
+    if (!isRecord(message) || message.type !== "relay-retire" || !Number.isInteger(message.code))
+      return;
+    return { code: message.code, reason: typeof message.reason === "string" ? message.reason : "" };
+  } catch {
+    return;
+  }
+};
+
 // src/service/app-connections.ts
 var LOCAL_KEY = "local";
 var LOCAL_NAME = "This PC";
@@ -237,10 +361,10 @@ var MAX_HOSTS = 100;
 var KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 var LOOPBACK = /^(localhost|.*\.localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0)$/i;
 var isLoopback = (url) => LOOPBACK.test(new URL(url).hostname);
-var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var text = (value) => typeof value === "string" ? value.trim() : "";
+var isRecord2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var text2 = (value) => typeof value === "string" ? value.trim() : "";
 var directUrl = (value) => {
-  const raw = text(value);
+  const raw = text2(value);
   if (!raw)
     return;
   try {
@@ -253,31 +377,28 @@ var directUrl = (value) => {
     return;
   }
 };
-var nameFor = (label, url) => machineText(text(label).slice(0, 60), false) ?? (url ? machineText(new URL(url).hostname.slice(0, 60), false) : undefined) ?? "Machine";
+var nameFor = (label, url) => machineText(text2(label).slice(0, 60), false) ?? (url ? machineText(new URL(url).hostname.slice(0, 60), false) : undefined) ?? "Machine";
 var parseAppConnections = (root) => {
-  if (!isRecord(root))
+  if (!isRecord2(root))
     return [];
   const connections = [];
   const port = root.desktopLocalPort;
-  const localToken = text(root.desktopLocalClientToken);
+  const localToken = text2(root.desktopLocalClientToken);
   if (typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536 && localToken) {
     connections.push({ key: LOCAL_KEY, name: LOCAL_NAME, url: `http://127.0.0.1:${port}`, token: localToken });
   }
   const hosts = Array.isArray(root.desktopHosts) ? root.desktopHosts.slice(0, MAX_HOSTS) : [];
   for (const host of hosts) {
-    if (!isRecord(host))
+    if (!isRecord2(host))
       continue;
-    const key = text(host.id);
-    const token = text(host.clientToken);
+    const key = text2(host.id);
+    const token = text2(host.clientToken);
     const url = [directUrl(host.apiUrl), directUrl(host.url)].find((candidate) => candidate !== undefined && !isLoopback(candidate));
-    const serverId = isRecord(host.relay) ? text(host.relay.serverId) : "";
+    const serverId = isRecord2(host.relay) ? text2(host.relay.serverId) : "";
+    const relay = relayInfoOf(host.relay);
     if (!KEY.test(key) || key === LOCAL_KEY || !token || !url && !serverId || connections.some((known) => known.key === key))
       continue;
-    if (!url) {
-      connections.push({ key, name: nameFor(host.label, undefined), url: "", token, serverId, relayOnly: true, relay: true });
-      continue;
-    }
-    connections.push({ key, name: nameFor(host.label, url), url, token, ...serverId ? { serverId, relay: true } : {} });
+    connections.push({ key, name: nameFor(host.label, url), url: url ?? "", token, ...serverId ? { serverId } : {}, ...relay ? { relay } : {} });
   }
   return connections;
 };
@@ -299,7 +420,7 @@ import { createHash } from "node:crypto";
 // src/shared/catalog.ts
 var bool = { type: "boolean" };
 var id = { type: "string", maxLength: 200 };
-var text2 = (maxLength) => ({ type: "string", maxLength });
+var text3 = (maxLength) => ({ type: "string", maxLength });
 var oneOf = (...values) => ({ type: "string", enum: values, maxLength: 200 });
 var int = (min, max) => ({ type: "number", integer: true, ...min === undefined ? {} : { min }, ...max === undefined ? {} : { max } });
 var positive = { type: "number", min: Number.MIN_VALUE };
@@ -313,17 +434,17 @@ var MONO_FONTS = ["jetbrains-mono", "fira-code", "geist-mono", "commit-mono", "s
 var PROVIDER_ICONS = ["server", "cloud", "database", "terminal", "code", "ai"];
 var RESPONSE_STYLES = ["concise", "detailed", "mentor", "pushback", "noFiller", "matchEnergy", "warmPeer", "custom"];
 var BUILTIN_SIDEBAR_SECTIONS = ["pages", "chats", "pinned", "work", "projects"];
-var sidebarId = text2(64);
+var sidebarId = text3(64);
 var sidebarFilter = object({
   states: list(oneOf("running", "needs-answer", "unread", "failed", "looks-done")),
   work: list(oneOf("in-work", "done")),
   pins: list(sidebarId),
   kinds: list(oneOf("session", "lead", "worktree", "space", "run", "scheduled")),
   links: list(oneOf("pr", "issue", "tracker", "plan", "goal")),
-  projectIds: list(text2(4096)),
+  projectIds: list(text3(4096)),
   folders: list(sidebarId),
   activity: oneOf("any", "today", "two-days", "week", "stalled"),
-  text: list(text2(100), 12)
+  text: list(text3(100), 12)
 }, ["states", "work", "pins", "kinds", "links", "projectIds", "folders", "activity", "text"]);
 var sidebarSection = {
   type: "tagged",
@@ -341,11 +462,11 @@ var sidebarSection = {
     }, ["grouping", "filter", "claims", "hideWhenEmpty"])
   }
 };
-var notificationTemplate = object({ title: text2(20000), message: text2(20000) });
+var notificationTemplate = object({ title: text3(20000), message: text3(20000) });
 var usageGroups = object({
-  customGroups: list(object({ id: text2(64), label: text2(128), models: list(id), order: { type: "number" } })),
+  customGroups: list(object({ id: text3(64), label: text3(128), models: list(id), order: { type: "number" } })),
   modelAssignments: record(id),
-  renamedGroups: record(text2(128))
+  renamedGroups: record(text3(128))
 }, ["customGroups", "modelAssignments", "renamedGroups"]);
 var PER_SURFACE = new Set([
   "useSystemTheme",
@@ -451,7 +572,7 @@ var ROWS = {
     ["directoryShowHidden", bool],
     ["filesViewShowGitignored", bool],
     ["fileEditorKeymap", oneOf("default", "vim")],
-    ["fileEditorVimMappings", text2(1e4)],
+    ["fileEditorVimMappings", text3(1e4)],
     ["autoSaveEnabled", bool],
     ["fileEditorWrapLines", bool],
     ["confirmFileTreeMove", bool],
@@ -495,7 +616,7 @@ var ROWS = {
     ["openTrackerLinksOnBoard", bool],
     ["dictationEnabled", bool],
     ["dictationAutoSend", bool],
-    ["sttLanguage", text2(64)],
+    ["sttLanguage", text3(64)],
     ["sttCorrectTranscript", bool],
     ["responseStyleEnabled", bool],
     ["responseStylePreset", oneOf(...RESPONSE_STYLES)]
@@ -543,20 +664,20 @@ var ROWS = {
     ["accountSwitchProviders", list(id, 500, true), { requires: "provider" }]
   ],
   personal: [
-    ["responseStyleCustomInstructions", text2(50000)],
-    ["globalBehaviorPrompt", text2(1024 * 1024)],
+    ["responseStyleCustomInstructions", text3(50000)],
+    ["globalBehaviorPrompt", text3(1024 * 1024)],
     ["notificationTemplates", object({ completion: notificationTemplate, error: notificationTemplate, question: notificationTemplate, subtask: notificationTemplate }, ["completion", "error", "question", "subtask"])],
-    ["sttPrompt", text2(4096)],
-    ["selectionApprovalText", text2(1000)],
+    ["sttPrompt", text3(4096)],
+    ["selectionApprovalText", text3(1000)],
     ["draftStarters", list(object({ type: oneOf("command", "skill"), name: id }))],
-    ["shortcutOverrides", record(text2(128))],
-    ["customUiFont", text2(100)],
-    ["customMonoFont", text2(100)]
+    ["shortcutOverrides", record(text3(128))],
+    ["customUiFont", text3(100)],
+    ["customMonoFont", text3(100)]
   ],
   layoutLists: [
     ["sidebarSections", list(sidebarSection, 29)],
-    ["sidebarPageOrder", list(text2(128))],
-    ["sidebarHiddenPages", list(text2(128), 500, true)],
+    ["sidebarPageOrder", list(text3(128))],
+    ["sidebarHiddenPages", list(text3(128), 500, true)],
     ["workStatusPanelEnabled", bool],
     ["workStatusSectionOrder", list(id), { group: "workStatusOrder" }],
     ["workStatusSectionOrderExplicit", bool, { group: "workStatusOrder" }],
@@ -723,12 +844,12 @@ var BARE_MODEL_PROVIDER = { zenModel: "zen" };
 var THEME_ALIASES = { "app-light": "flexoki-light", "app-dark": "flexoki-dark" };
 var BUILTIN_THEMES = new Set(builtin_themes_default.ids);
 var UNITS = new Set(unitsOf(CATALOG));
-var isRecord2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var field = (value, key) => value !== null && typeof value === "object" ? value[key] : undefined;
 var nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 var routeOf = (kind) => `GET /api/${kind}`;
 var modelEntryOf = (entry) => {
-  if (!isRecord2(entry))
+  if (!isRecord3(entry))
     return;
   const { id, modelID, providerID, variants, enabled } = entry;
   if (!nonEmpty(id) || !nonEmpty(modelID) || !nonEmpty(providerID) || !Array.isArray(variants) || typeof enabled !== "boolean")
@@ -750,7 +871,7 @@ var modelSlotOf = (raw) => {
   return slot;
 };
 var parseRemoteCatalog = (kind, body, name = "that machine") => {
-  if (!isRecord2(body) || !nonEmpty(field(body.location, "directory")) || !Array.isArray(body.data)) {
+  if (!isRecord3(body) || !nonEmpty(field(body.location, "directory")) || !Array.isArray(body.data)) {
     return { ok: false, reason: `${routeOf(kind)} on ${name} returned an unexpected shape` };
   }
   const models = [];
@@ -765,7 +886,7 @@ var parseRemoteCatalog = (kind, body, name = "that machine") => {
       continue;
     }
     const id = field(entry, "id");
-    if (isRecord2(entry) && nonEmpty(id))
+    if (isRecord3(entry) && nonEmpty(id))
       ids.add(id);
     else
       malformed += 1;
@@ -852,7 +973,7 @@ var resolveModel = (ref) => {
 };
 var parseThemeList = (body, name = "that machine") => {
   const themes = field(body, "themes");
-  if (!isRecord2(body) || !Array.isArray(themes))
+  if (!isRecord3(body) || !Array.isArray(themes))
     return { ok: false, reason: `${routeOf("config/themes")} on ${name} returned an unexpected shape` };
   const ids = new Set;
   let malformed = 0;
@@ -1443,6 +1564,7 @@ class TransportError extends Error {
 }
 var MAX_LINK_CHARS = 16384;
 var REDEEM_TIMEOUT_MS = 6000;
+var REDEEM_RELAY_TIMEOUT_MS = 9000;
 var DEFAULT_PRIORITY = 100;
 var CLIENT_LABEL = "Settings Sync";
 var badLink = (why) => new TransportError("BadLink", `This is not a usable OpenChamber pairing link: ${why}.`);
@@ -1463,13 +1585,7 @@ var normalizeUrl = (value, protocols) => {
     return;
   }
 };
-var text3 = (value) => typeof value === "string" ? value.trim() : "";
-var isEcKey = (value) => {
-  if (!value || typeof value !== "object")
-    return false;
-  const key = value;
-  return key.kty === "EC" && key.crv === "P-256" && text3(key.x) !== "" && text3(key.y) !== "";
-};
+var text4 = (value) => typeof value === "string" ? value.trim() : "";
 var parsePairingLink = (link) => {
   const trimmed = trimNoise(String(link));
   if (!trimmed || trimmed.length > MAX_LINK_CHARS)
@@ -1496,11 +1612,11 @@ var parsePairingLink = (link) => {
   }
   if (!payload || typeof payload !== "object" || payload.v !== 2)
     throw badLink("wrong payload version");
-  const pairingId = text3(payload.pairingId);
-  const secret = text3(payload.secret);
+  const pairingId = text4(payload.pairingId);
+  const secret = text4(payload.secret);
   if (!pairingId || !secret)
     throw badLink("no pairing id or secret");
-  const expiresAt = text3(payload.expiresAt);
+  const expiresAt = text4(payload.expiresAt);
   if (expiresAt) {
     const at = Date.parse(expiresAt);
     if (!Number.isFinite(at) || at <= Date.now())
@@ -1517,31 +1633,36 @@ var parsePairingLink = (link) => {
       if (url)
         ranked.push({ url, kind: "direct", priority });
     } else if (candidate.type === "relay") {
-      const url = normalizeUrl(candidate.relayUrl, ["ws:", "wss:"]);
-      const serverId = text3(candidate.serverId);
-      if (url && serverId && isEcKey(candidate.hostEncPubJwk))
-        ranked.push({ url, kind: "relay", priority, serverId });
+      const relay = relayInfoOf(candidate);
+      if (relay)
+        ranked.push({ url: relay.relayUrl, kind: "relay", priority, serverId: relay.serverId, relay });
     }
   }
   if (ranked.length === 0)
     throw badLink("no address to reach the server");
   ranked.sort((a, b) => a.priority - b.priority);
   const serverId = ranked.find((candidate) => candidate.serverId)?.serverId;
-  return { candidates: ranked.map(({ url, kind }) => ({ url, kind })), pairingId, secret, ...serverId ? { serverId } : {} };
+  return { candidates: ranked.map(({ url, kind, relay }) => ({ url, kind, ...relay ? { relay } : {} })), pairingId, secret, ...serverId ? { serverId } : {} };
 };
 var redeemPairing = async (link, options = {}) => {
   const parsed = parsePairingLink(link);
-  const direct = parsed.candidates.filter((candidate) => candidate.kind === "direct");
-  if (direct.length === 0)
-    throw new TransportError("RelayOnly", "This pairing link only offers the OpenChamber relay. Settings Sync needs a direct address (home network or VPN); create the link where one is available.");
+  const relay = parsed.candidates.find((candidate) => candidate.relay)?.relay;
+  const usable = parsed.candidates.filter((candidate) => candidate.kind === "direct" || candidate.relay && options.relayUrlFor);
+  if (usable.length === 0)
+    throw new TransportError("RelayOnly", "This pairing link only offers the OpenChamber relay, and the relay is not available here.");
+  if (relay && options.relayUrlFor)
+    options.warm?.(relay);
   const doFetch = options.fetch ?? fetch;
   const label = options.label ?? CLIENT_LABEL;
   const tried = [];
   const stopped = () => new TransportError("Stopped", "Pairing was stopped because the sync service is stopping.");
-  for (const { url } of direct) {
+  for (const candidate of usable) {
     if (options.signal?.aborted)
       throw stopped();
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? REDEEM_TIMEOUT_MS);
+    const viaRelay = candidate.kind === "relay" && candidate.relay !== undefined && options.relayUrlFor !== undefined;
+    const url = viaRelay ? options.relayUrlFor(candidate.relay) : candidate.url;
+    const where = viaRelay ? "the relay" : new URL(url).origin;
+    const timeout = AbortSignal.timeout(viaRelay ? options.relayTimeoutMs ?? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
     try {
       const response = await doFetch(`${url}/api/client-auth/pairing/redeem`, {
         method: "POST",
@@ -1553,17 +1674,17 @@ var redeemPairing = async (link, options = {}) => {
       const body = await response.json().catch(() => {
         return;
       });
-      const bearer = text3(body?.clientToken);
-      const deviceId = text3(body?.client?.id);
+      const bearer = text4(body?.clientToken);
+      const deviceId = text4(body?.client?.id);
       if (options.signal?.aborted)
         throw stopped();
       if (response.ok && bearer && deviceId)
-        return { url, bearer, deviceId };
-      tried.push(`${new URL(url).origin}: HTTP ${response.status}`);
+        return { url, ...viaRelay ? {} : { direct: url }, ...relay ? { relay } : {}, bearer, deviceId };
+      tried.push(`${where}: HTTP ${response.status}`);
     } catch (error) {
       if (options.signal?.aborted)
         throw error instanceof TransportError ? error : stopped();
-      tried.push(`${new URL(url).origin}: no answer`);
+      tried.push(`${where}: no answer`);
     }
   }
   if (tried.every((entry) => entry.endsWith(": no answer")))
@@ -1571,8 +1692,571 @@ var redeemPairing = async (link, options = {}) => {
   throw new TransportError("RedeemFailed", `No address in the pairing link accepted it (${tried.join("; ")}). The link may be used or expired.`);
 };
 
+// src/service/relay/relays.ts
+import { createHash as createHash3 } from "node:crypto";
+
+// src/service/relay/codec.ts
+var FrameType = {
+  HttpRequest: 1,
+  HttpBody: 2,
+  HttpResponse: 3,
+  StreamEnd: 4,
+  StreamAbort: 5,
+  Ping: 11,
+  Pong: 12,
+  DeliveryAck: 13
+};
+var HEADER_BYTES2 = 5;
+var MORE = 128;
+var MAX_PAYLOAD_BYTES = 64 * 1024 - HEADER_BYTES2 - 5;
+var encodeFrame = (type, stream, payload = new Uint8Array(0)) => {
+  if (payload.length > MAX_PAYLOAD_BYTES)
+    throw new Error("relay payload too large");
+  const frame = new Uint8Array(HEADER_BYTES2 + payload.length);
+  frame[0] = type;
+  new DataView(frame.buffer).setUint32(1, stream);
+  frame.set(payload, HEADER_BYTES2);
+  return frame;
+};
+var decodeFrame = (bytes) => {
+  if (bytes.length < HEADER_BYTES2)
+    throw new Error("relay frame too short");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { type: bytes[0] & ~MORE, more: (bytes[0] & MORE) !== 0, stream: view.getUint32(1), payload: bytes.slice(HEADER_BYTES2) };
+};
+var jsonFrame = (type, stream, value) => encodeFrame(type, stream, new TextEncoder().encode(JSON.stringify(value)));
+var jsonOf = (payload) => {
+  try {
+    return JSON.parse(new TextDecoder().decode(payload));
+  } catch {
+    return;
+  }
+};
+var ackFrame = (received) => {
+  const payload = new Uint8Array(8);
+  new DataView(payload.buffer).setBigUint64(0, BigInt(received));
+  return encodeFrame(FrameType.DeliveryAck, 0, payload);
+};
+var slices = (bytes) => {
+  if (bytes.length === 0)
+    return [new Uint8Array(0)];
+  const parts = [];
+  for (let at = 0;at < bytes.length; at += MAX_PAYLOAD_BYTES)
+    parts.push(bytes.slice(at, at + MAX_PAYLOAD_BYTES));
+  return parts;
+};
+
+// src/service/relay/tunnel.ts
+var ACK_BYTES = 16 * 1024;
+var ACK_MS = 10;
+var HELLO_RETRY_MS = 1000;
+var NULL_BODY = new Set([204, 205, 304]);
+var relayError = (code, message) => Object.assign(new Error(message), { code });
+var isRecord4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
+var defaultSocket = (url) => new WebSocket(url);
+var relaySocketUrl = (info, appVersion) => {
+  const url = new URL(info.relayUrl);
+  url.searchParams.set("v", String(PROTOCOL_VERSION));
+  url.searchParams.set("role", "client");
+  url.searchParams.set("serverId", info.serverId);
+  url.searchParams.set("appId", "openchamber-sync");
+  url.searchParams.set("appVersion", appVersion);
+  return url.toString();
+};
+var bytesOf = (data) => {
+  if (data instanceof ArrayBuffer)
+    return new Uint8Array(data);
+  if (ArrayBuffer.isView(data))
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return;
+};
+var openTunnel = (info, options) => {
+  const helloMs = options.helloMs ?? 20000;
+  const pingMs = options.pingMs ?? 25000;
+  const pongMs = options.pongMs ?? 15000;
+  let state = "connecting";
+  let closeCode;
+  let channel;
+  let flowControl = false;
+  let nextStream = 1;
+  let received = 0;
+  let acked = 0;
+  let lastHeard = Date.now();
+  let sendChain = Promise.resolve();
+  let recvChain = Promise.resolve();
+  const streams = new Map;
+  const timers = {};
+  let markReady = () => {};
+  let markFailed = (_error) => {};
+  const ready = new Promise((resolve, reject) => {
+    markReady = resolve;
+    markFailed = reject;
+  });
+  ready.catch(() => {});
+  const handshake = startHandshake(info.hostEncPubJwk, true);
+  handshake.catch(() => {});
+  const clearTimers = () => {
+    clearInterval(timers.hello);
+    clearTimeout(timers.deadline);
+    clearInterval(timers.ping);
+    clearTimeout(timers.pong);
+    clearTimeout(timers.ack);
+  };
+  let socket;
+  const fail = (code, message) => {
+    if (state === "closed")
+      return;
+    state = "closed";
+    closeCode = code;
+    clearTimers();
+    const error = relayError("RELAY_CLOSED", message);
+    markFailed(error);
+    for (const stream of streams.values())
+      stream.fail(error);
+    streams.clear();
+    try {
+      socket?.close(1000);
+    } catch {
+      return;
+    }
+  };
+  const send = (frame) => {
+    sendChain = sendChain.then(async () => {
+      if (state !== "open" || !channel || !socket)
+        return;
+      const sealed = await channel.seal(frame);
+      if (state === "open")
+        socket.send(sealed);
+    }).catch((error) => fail(undefined, `relay send failed: ${messageOf(error)}`));
+  };
+  const acknowledge = () => {
+    clearTimeout(timers.ack);
+    timers.ack = undefined;
+    if (received === acked || state !== "open")
+      return;
+    acked = received;
+    send(ackFrame(received));
+  };
+  const handle = (plain) => {
+    const frame = decodeFrame(plain);
+    if (frame.type === FrameType.DeliveryAck) {
+      fail(1011, "relay sent an unexpected acknowledgement");
+      return;
+    }
+    if (flowControl && frame.stream !== 0) {
+      received += plain.length;
+      if (received - acked >= ACK_BYTES)
+        acknowledge();
+      else
+        timers.ack ??= setTimeout(acknowledge, ACK_MS);
+    }
+    lastHeard = Date.now();
+    clearTimeout(timers.pong);
+    timers.pong = undefined;
+    if (frame.type === FrameType.Ping) {
+      send(encodeFrame(FrameType.Pong, frame.stream));
+      return;
+    }
+    if (frame.type === FrameType.Pong)
+      return;
+    if (frame.more) {
+      fail(1011, "relay sent a fragmented frame");
+      return;
+    }
+    streams.get(frame.stream)?.frame(frame.type, frame.payload);
+  };
+  const established = async (raw) => {
+    const answer = readyOf(raw);
+    if (state === "open") {
+      if (!answer)
+        fail(1011, "relay sent unexpected plain text");
+      return;
+    }
+    if (!answer)
+      return;
+    channel = await (await handshake).finish();
+    if (state !== "connecting")
+      return;
+    flowControl = answer.flowControl;
+    state = "open";
+    clearInterval(timers.hello);
+    clearTimeout(timers.deadline);
+    lastHeard = Date.now();
+    timers.ping = setInterval(() => {
+      if (Date.now() - lastHeard < pingMs)
+        return;
+      send(encodeFrame(FrameType.Ping, 0));
+      timers.pong ??= setTimeout(() => fail(undefined, "relay keepalive timed out"), pongMs);
+    }, pingMs);
+    timers.ping.unref?.();
+    markReady();
+  };
+  try {
+    socket = (options.socket ?? defaultSocket)(relaySocketUrl(info, options.appVersion));
+    socket.binaryType = "arraybuffer";
+  } catch (error) {
+    fail(undefined, `relay connection failed: ${messageOf(error)}`);
+  }
+  if (socket) {
+    const wire = socket;
+    timers.deadline = setTimeout(() => fail(undefined, "relay handshake timed out"), helloMs);
+    timers.deadline.unref?.();
+    wire.onopen = () => {
+      handshake.then((started) => {
+        if (state !== "connecting")
+          return;
+        const hello = () => {
+          try {
+            wire.send(started.hello);
+          } catch {
+            return;
+          }
+        };
+        hello();
+        timers.hello = setInterval(hello, HELLO_RETRY_MS);
+        timers.hello.unref?.();
+      }, (error) => fail(undefined, `relay key setup failed: ${messageOf(error)}`));
+    };
+    wire.onmessage = (event) => {
+      if (state === "closed")
+        return;
+      const data = event.data;
+      if (typeof data === "string") {
+        const retire = retireOf(data);
+        if (retire) {
+          fail(retire.code, `relay closed the connection (${retire.code})`);
+          return;
+        }
+        recvChain = recvChain.then(() => established(data)).catch((error) => fail(1011, messageOf(error)));
+        return;
+      }
+      const bytes = bytesOf(data);
+      if (!bytes)
+        return;
+      recvChain = recvChain.then(async () => {
+        if (state === "closed")
+          return;
+        if (state !== "open" || !channel) {
+          fail(1011, "relay sent data before the handshake");
+          return;
+        }
+        handle(await channel.open(bytes));
+      }).catch((error) => fail(1011, messageOf(error)));
+    };
+    wire.onclose = (event) => fail(event.code, `relay closed the connection (${event.code})`);
+    wire.onerror = () => {};
+  }
+  const request = async (path, init = {}) => {
+    const signal = init.signal ?? undefined;
+    signal?.throwIfAborted();
+    await ready;
+    const prepared = new Request(new URL(path, "https://relay.invalid"), { ...init, signal: null });
+    const body = prepared.body ? new Uint8Array(await prepared.arrayBuffer()) : undefined;
+    signal?.throwIfAborted();
+    if (state !== "open")
+      throw relayError("RELAY_CLOSED", "relay connection closed");
+    const headers = {};
+    prepared.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+    const target = new URL(prepared.url);
+    const id = nextStream;
+    nextStream += 2;
+    return new Promise((resolve, reject) => {
+      let controller;
+      let answered = false;
+      let done = false;
+      const finish = () => {
+        done = true;
+        streams.delete(id);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const abortStream = (reason) => send(jsonFrame(FrameType.StreamAbort, id, { reason }));
+      const failWith = (error) => {
+        if (done)
+          return;
+        finish();
+        if (!answered)
+          reject(error);
+        else {
+          try {
+            controller?.error(error);
+          } catch {
+            return;
+          }
+        }
+      };
+      function onAbort() {
+        if (done)
+          return;
+        abortStream("aborted");
+        failWith(signal?.reason);
+        if (signal?.reason instanceof Error && signal.reason.name === "TimeoutError")
+          fail(undefined, "a relay request timed out");
+      }
+      streams.set(id, {
+        fail: failWith,
+        frame(type, payload) {
+          if (done)
+            return;
+          if (type === FrameType.HttpResponse) {
+            if (answered)
+              return;
+            const head = jsonOf(payload);
+            if (!isRecord4(head) || typeof head.status !== "number" || !isRecord4(head.headers)) {
+              abortStream("malformed response head");
+              failWith(relayError("RELAY_FAILED", "relay sent an unreadable answer"));
+              return;
+            }
+            const empty = NULL_BODY.has(head.status) || prepared.method === "HEAD";
+            let response;
+            try {
+              const answerHeaders = new Headers;
+              for (const [name, value] of Object.entries(head.headers)) {
+                if (typeof value !== "string")
+                  continue;
+                try {
+                  answerHeaders.append(name, value);
+                } catch {
+                  continue;
+                }
+              }
+              const stream = empty ? null : new ReadableStream({
+                start(own) {
+                  controller = own;
+                },
+                cancel() {
+                  if (done)
+                    return;
+                  finish();
+                  abortStream("response body cancelled");
+                }
+              });
+              response = new Response(stream, { status: head.status, headers: answerHeaders });
+            } catch {
+              abortStream("unusable response head");
+              failWith(relayError("RELAY_FAILED", "relay sent an unusable answer"));
+              return;
+            }
+            answered = true;
+            resolve(response);
+            if (empty)
+              finish();
+            return;
+          }
+          if (type === FrameType.HttpBody) {
+            if (!answered)
+              return;
+            try {
+              controller?.enqueue(payload);
+            } catch {
+              return;
+            }
+            return;
+          }
+          if (type === FrameType.StreamEnd) {
+            if (!answered) {
+              failWith(relayError("RELAY_FAILED", "relay stream ended before an answer"));
+              return;
+            }
+            finish();
+            try {
+              controller?.close();
+            } catch {
+              return;
+            }
+            return;
+          }
+          if (type === FrameType.StreamAbort) {
+            const reason = jsonOf(payload);
+            failWith(relayError("RELAY_FAILED", isRecord4(reason) && typeof reason.reason === "string" ? `relay stream aborted: ${reason.reason.slice(0, 200)}` : "relay stream aborted"));
+          }
+        }
+      });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      send(jsonFrame(FrameType.HttpRequest, id, { method: prepared.method, path: target.pathname, query: target.search.replace(/^\?/, ""), headers, hasBody: body !== undefined }));
+      if (body)
+        for (const part of slices(body))
+          send(encodeFrame(FrameType.HttpBody, id, part));
+      send(encodeFrame(FrameType.StreamEnd, id));
+    });
+  };
+  return {
+    ready,
+    get state() {
+      return state;
+    },
+    get active() {
+      return streams.size;
+    },
+    get closeCode() {
+      return closeCode;
+    },
+    fetch: request,
+    close: () => fail(1000, "relay connection closed")
+  };
+};
+
+// src/service/relay/relays.ts
+var RELAY_CONNECTING = "RELAY_CONNECTING";
+var RELAY_UNAVAILABLE = "RELAY_UNAVAILABLE";
+var RELAY_REFUSED = "RELAY_REFUSED";
+var RELAY_READY_MS = 6000;
+var IDLE_MS = 2 * 60000;
+var SWEEP_MS = 30000;
+var REFUSED_MS = 60000;
+var SUFFIX = ".relay.invalid";
+var TERMINAL = new Set([4002, 4010, 4029]);
+var hostOf = (info) => `r${createHash3("sha256").update(`${info.relayUrl}
+${info.serverId}
+${info.hostEncPubJwk.x}
+${info.hostEncPubJwk.y}`).digest("hex").slice(0, 32)}${SUFFIX}`;
+var messageOf2 = (error) => error instanceof Error ? error.message : String(error);
+var createRelays = (options) => {
+  const direct = options.fetch ?? fetch;
+  const open = options.open ?? ((info) => openTunnel(info, { appVersion: options.appVersion }));
+  const readyMs = options.readyMs ?? RELAY_READY_MS;
+  const idleMs = options.idleMs ?? IDLE_MS;
+  const now = options.now ?? Date.now;
+  const log = options.log ?? (() => {});
+  const infos = new Map;
+  const live = new Map;
+  const refusedUntil = new Map;
+  const listeners = new Set;
+  let sweeper;
+  const sweep = () => {
+    for (const [host, entry] of live) {
+      if (entry.tunnel.state === "closed")
+        forgetClosed(host, entry);
+      else if (entry.tunnel.active === 0 && now() - entry.usedAt > idleMs) {
+        entry.tunnel.close();
+        live.delete(host);
+      }
+    }
+    if (live.size === 0 && sweeper !== undefined) {
+      clearInterval(sweeper);
+      sweeper = undefined;
+    }
+  };
+  const forgetClosed = (host, entry) => {
+    if (entry.tunnel.closeCode !== undefined && TERMINAL.has(entry.tunnel.closeCode))
+      refusedUntil.set(host, now() + REFUSED_MS);
+    live.delete(host);
+  };
+  const tunnelFor = (host, info) => {
+    const known = live.get(host);
+    if (known && known.tunnel.state !== "closed")
+      return known;
+    if (known)
+      forgetClosed(host, known);
+    if ((refusedUntil.get(host) ?? 0) > now())
+      throw relayError(RELAY_REFUSED, "The relay refused the connection for now.");
+    const entry = { tunnel: open(info), usedAt: now(), waited: false };
+    live.set(host, entry);
+    entry.tunnel.ready.then(() => {
+      if (!entry.waited)
+        return;
+      entry.waited = false;
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch (error) {
+          log(`after the relay connected: ${messageOf2(error)}`);
+        }
+      }
+    }, (error) => log(`relay connection: ${messageOf2(error)}`));
+    if (sweeper === undefined) {
+      sweeper = setInterval(sweep, SWEEP_MS);
+      sweeper.unref?.();
+    }
+    return entry;
+  };
+  const settled = (tunnel, signal) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => done(() => resolve(false)), readyMs);
+    timer.unref?.();
+    const onAbort = () => done(() => resolve(false));
+    const done = (then) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      then();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    tunnel.ready.then(() => done(() => resolve(true)), (error) => done(() => reject(error)));
+  });
+  const viaRelay = async (url, init) => {
+    const info = infos.get(url.hostname);
+    if (!info)
+      throw relayError("RELAY_UNKNOWN", "Unknown relay address.");
+    const entry = tunnelFor(url.hostname, info);
+    entry.usedAt = now();
+    init.signal?.throwIfAborted();
+    if (entry.tunnel.state === "connecting") {
+      let opened;
+      try {
+        opened = await settled(entry.tunnel, init.signal ?? undefined);
+      } catch (error) {
+        throw relayError(RELAY_UNAVAILABLE, `The relay could not connect: ${messageOf2(error)}`);
+      }
+      if (!opened) {
+        entry.waited = true;
+        throw relayError(RELAY_CONNECTING, "The relay connection is still opening.");
+      }
+    }
+    try {
+      return await entry.tunnel.fetch(`${url.pathname}${url.search}`, init);
+    } finally {
+      entry.usedAt = now();
+    }
+  };
+  const isRelayUrl = (value) => {
+    try {
+      return new URL(value).hostname.endsWith(SUFFIX);
+    } catch {
+      return false;
+    }
+  };
+  const routed = async (input, init) => {
+    const raw = input instanceof Request ? input.url : String(input);
+    if (!isRelayUrl(raw))
+      return direct(input, init);
+    if (input instanceof Request)
+      throw relayError("RELAY_UNKNOWN", "Relay requests take a URL and options.");
+    return viaRelay(new URL(raw), init ?? {});
+  };
+  return {
+    fetch: routed,
+    urlFor(info) {
+      const host = hostOf(info);
+      infos.set(host, info);
+      return `https://${host}`;
+    },
+    warm(info) {
+      const host = hostOf(info);
+      infos.set(host, info);
+      try {
+        tunnelFor(host, info).usedAt = now();
+      } catch (error) {
+        log(`relay connection: ${messageOf2(error)}`);
+      }
+    },
+    isRelayUrl,
+    onReady(listener) {
+      listeners.add(listener);
+    },
+    close() {
+      for (const entry of live.values())
+        entry.tunnel.close();
+      live.clear();
+      if (sweeper !== undefined)
+        clearInterval(sweeper);
+      sweeper = undefined;
+    }
+  };
+};
+
 // src/service/peer.ts
-import { createHash as createHash4, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash as createHash5, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
 import { promises as fs3 } from "node:fs";
 import path3 from "node:path";
 
@@ -1580,7 +2264,7 @@ import path3 from "node:path";
 import fs2 from "node:fs/promises";
 import os from "node:os";
 import path2 from "node:path";
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash4, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 var LOCK_WAIT_MS = 1e4;
 var STALE_LOCK_MS = 5 * 60000;
@@ -1869,7 +2553,7 @@ var projectUnit = (doc, unit) => {
   const value = stripUnit(effectiveUnit(doc, unit));
   return Object.keys(value).length === 0 ? null : value;
 };
-var projectionHash = (value) => createHash3("sha256").update(value === null ? "null" : canonical(value)).digest("hex");
+var projectionHash = (value) => createHash4("sha256").update(value === null ? "null" : canonical(value)).digest("hex");
 var clearKey = (doc, key) => {
   const field = doc.fields[key];
   if (!field || !Object.hasOwn(field, "value"))
@@ -1948,10 +2632,10 @@ var HEX16 = /^[0-9a-f]{16}$/;
 var HEX64 = /^[0-9a-f]{64}$/;
 var INVALID = { ok: false, code: "invalid", text: "The request is malformed." };
 var NOT_READY = { ok: false, code: "notReady", text: "The settings file on that machine cannot be read by Settings Sync." };
-var isRecord3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var keyHash = (key) => createHash4("sha256").update(key).digest("hex");
+var isRecord5 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var keyHash = (key) => createHash5("sha256").update(key).digest("hex");
 var sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-var newClaimKey = () => randomBytes(32).toString("hex");
+var newClaimKey = () => randomBytes2(32).toString("hex");
 var projectRows = (doc) => Object.fromEntries(ROW_DEFS.map((row) => [row.id, projectUnit(doc, row.id)]));
 var emptyDoc = () => ({ version: 1, fields: {} });
 var createPeer = (options) => {
@@ -1966,7 +2650,7 @@ var createPeer = (options) => {
       if (!Array.isArray(raw))
         return [];
       return raw.flatMap((entry) => {
-        if (!isRecord3(entry) || typeof entry.at !== "number" || !Number.isSafeInteger(entry.at) || typeof entry.rowId !== "string" || !SLOT_BY_ID.has(entry.rowId))
+        if (!isRecord5(entry) || typeof entry.at !== "number" || !Number.isSafeInteger(entry.at) || typeof entry.rowId !== "string" || !SLOT_BY_ID.has(entry.rowId))
           return [];
         return [{ at: entry.at, rowId: entry.rowId, from: machineText(entry.from, false) ?? "another machine" }];
       }).slice(-RECEIVED_KEPT);
@@ -1976,7 +2660,7 @@ var createPeer = (options) => {
   };
   const writeJson = async (file, value) => {
     await fs3.mkdir(options.dataDir, { recursive: true });
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes2(4).toString("hex")}`;
     try {
       await fs3.writeFile(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
       await fs3.rename(tmp, file);
@@ -1997,7 +2681,7 @@ var createPeer = (options) => {
   const readClaim = async () => {
     try {
       const raw = JSON.parse(await fs3.readFile(claimFile, "utf8"));
-      if (!isRecord3(raw) || typeof raw.controlId !== "string" || !HEX16.test(raw.controlId) || typeof raw.keyHash !== "string" || !HEX64.test(raw.keyHash))
+      if (!isRecord5(raw) || typeof raw.controlId !== "string" || !HEX16.test(raw.controlId) || typeof raw.keyHash !== "string" || !HEX64.test(raw.keyHash))
         return;
       const name = machineText(raw.controlName, false) ?? "another machine";
       return { controlId: raw.controlId, controlName: name, keyHash: raw.keyHash };
@@ -2013,7 +2697,7 @@ var createPeer = (options) => {
     await writeJson(claimFile, record);
   };
   const authorizedClaim = async (body) => {
-    if (!isRecord3(body) || typeof body.key !== "string" || !HEX64.test(body.key))
+    if (!isRecord5(body) || typeof body.key !== "string" || !HEX64.test(body.key))
       return;
     const claim = await readClaim();
     return claim !== undefined && sameHash(claim.keyHash, keyHash(body.key)) ? claim : undefined;
@@ -2037,9 +2721,9 @@ var createPeer = (options) => {
     const seen = new Set;
     const parsed = [];
     for (const item of items) {
-      if (!isRecord3(item) || typeof item.rowId !== "string" || !SLOT_BY_ID.has(item.rowId) || seen.has(item.rowId))
+      if (!isRecord5(item) || typeof item.rowId !== "string" || !SLOT_BY_ID.has(item.rowId) || seen.has(item.rowId))
         return;
-      if (!isRecord3(item.value) || typeof item.expectHash !== "string" || !HEX64.test(item.expectHash))
+      if (!isRecord5(item.value) || typeof item.expectHash !== "string" || !HEX64.test(item.expectHash))
         return;
       seen.add(item.rowId);
       parsed.push({ rowId: item.rowId, value: item.value, expectHash: item.expectHash });
@@ -2090,7 +2774,7 @@ var createPeer = (options) => {
       return { version: options.version, instance: options.instanceId(), ...owner ? { managedBy: owner } : {} };
     },
     async claim(body) {
-      if (!isRecord3(body) || typeof body.controlId !== "string" || !HEX16.test(body.controlId) || typeof body.key !== "string" || !HEX64.test(body.key))
+      if (!isRecord5(body) || typeof body.controlId !== "string" || !HEX16.test(body.controlId) || typeof body.key !== "string" || !HEX64.test(body.key))
         return INVALID;
       if (body.currentKey !== undefined && (typeof body.currentKey !== "string" || !HEX64.test(body.currentKey)))
         return INVALID;
@@ -2113,7 +2797,7 @@ var createPeer = (options) => {
       const claim = await authorizedClaim(body);
       if (!claim)
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
-      const items = isRecord3(body) ? parseItems(body.items) : undefined;
+      const items = isRecord5(body) ? parseItems(body.items) : undefined;
       if (items === undefined)
         return INVALID;
       const answer = await writeLocal(items);
@@ -2145,7 +2829,7 @@ var MAX_BRIDGE_CHARS = 8 * 1024 * 1024;
 var BRIDGE_PATH = "/api/guests/openchamber-sync/service/request";
 var BRIDGE_BODY_MAX = 36000;
 var OTHER_MACHINE = "This address now answers as a different machine. Remove it and add it again.";
-var isRecord4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var base = (target) => target.url.replace(/\/+$/, "");
 var signalOf = (ms, signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 var NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "EADDRNOTAVAIL"]);
@@ -2186,15 +2870,15 @@ var readIdentity = async (doFetch, target, signal, timeoutMs = HEALTH_TIMEOUT_MS
     return failed;
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  if (!isRecord4(body))
+  if (!isRecord6(body))
     return failed;
   const serverId = typeof body.serverId === "string" && body.serverId.trim() ? body.serverId.trim() : undefined;
   const runtime = typeof body.runtime === "string" && body.runtime.length <= 40 ? body.runtime : undefined;
   return { ok: true, ...serverId === undefined ? {} : { serverId }, ...runtime === undefined ? {} : { runtime } };
 };
 var bridgeProblem = (status, body) => {
-  const code = isRecord4(body) && typeof body.error === "string" ? body.error : "";
-  const message = isRecord4(body) && typeof body.message === "string" ? body.message : "";
+  const code = isRecord6(body) && typeof body.error === "string" ? body.error : "";
+  const message = isRecord6(body) && typeof body.message === "string" ? body.message : "";
   if (status === 401 || status === 403)
     return "unauthorized";
   if (status === 404 && code === "not-found")
@@ -2230,12 +2914,12 @@ var callBridge = async (doFetch, target, request, signal, timeoutMs = BRIDGE_TIM
   if (!response.ok) {
     const problem = bridgeProblem(response.status, wrapped);
     if (problem === "unreachable")
-      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord4(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
+      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord6(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
     if (problem === "unauthorized")
       return refused(target);
     return { ok: false, code: problem, error: PROBLEM_TEXT[problem](target.name) };
   }
-  if (!isRecord4(wrapped) || typeof wrapped.status !== "number")
+  if (!isRecord6(wrapped) || typeof wrapped.status !== "number")
     return { ok: false, code: "unavailable", error: PROBLEM_TEXT.unavailable(target.name) };
   let body;
   try {
@@ -2265,10 +2949,10 @@ var installPackage = async (doFetch, target, options) => {
     if (listed.status === 401 || listed.status === 403)
       return denied;
     const catalog = listed.ok ? await readJson(listed, MAX_BRIDGE_CHARS) : undefined;
-    if (!isRecord4(catalog) || !Array.isArray(catalog.guests))
+    if (!isRecord6(catalog) || !Array.isArray(catalog.guests))
       return { ok: false, code: "installFailed", error: `${target.name} did not list its extensions.` };
-    const present = catalog.guests.find((entry) => isRecord4(entry) && entry.id === EXTENSION_ID);
-    if (present !== undefined && !(isRecord4(present) && present.name === EXTENSION_NAME && isRecord4(present.service))) {
+    const present = catalog.guests.find((entry) => isRecord6(entry) && entry.id === EXTENSION_ID);
+    if (present !== undefined && !(isRecord6(present) && present.name === EXTENSION_NAME && isRecord6(present.service))) {
       return { ok: false, code: "otherExtension", error: `${target.name} has a different extension using Settings Sync's id. Remove it there first.` };
     }
     return { replace: present !== undefined };
@@ -2286,7 +2970,7 @@ var installPackage = async (doFetch, target, options) => {
     });
     if (cloned instanceof Response) {
       const answer = await readJson(cloned, MAX_HEALTH_CHARS);
-      const code = isRecord4(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
+      const code = isRecord6(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
       if (cloned.status === 401 || cloned.status === 403)
         return denied;
       if (cloned.ok)
@@ -2326,7 +3010,7 @@ var installPackage = async (doFetch, target, options) => {
     if (uploaded.status === 401 || uploaded.status === 403)
       return denied;
     if (!uploaded.ok)
-      return { ok: false, code: "uploadRefused", error: isRecord4(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
+      return { ok: false, code: "uploadRefused", error: isRecord6(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
     source = "zip";
   }
   const granted = await send("/api/guests/openchamber-sync/capabilities", {
@@ -2389,10 +3073,10 @@ var readDeviceLabel = async (doFetch, target, signal) => {
     return { ok: false };
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  const clients = isRecord4(body) && Array.isArray(body.clients) ? body.clients : undefined;
+  const clients = isRecord6(body) && Array.isArray(body.clients) ? body.clients : undefined;
   if (clients === undefined)
     return { ok: false };
-  const only = clients.length === 1 && isRecord4(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
+  const only = clients.length === 1 && isRecord6(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
   const label = only ? machineText(only, false) : undefined;
   return label === undefined ? { ok: true } : { ok: true, label };
 };
@@ -2435,7 +3119,8 @@ var toSecret = (raw) => {
   if (typeof value !== "object" || value === null || typeof value.url !== "string" || typeof value.bearer !== "string" || value.deviceId !== undefined && typeof value.deviceId !== "string") {
     throw new Error("secret has the wrong shape");
   }
-  return { url: value.url, bearer: value.bearer, ...value.deviceId === undefined ? {} : { deviceId: value.deviceId } };
+  const relay = relayInfoOf(value.relay);
+  return { url: value.url, bearer: value.bearer, ...value.deviceId === undefined ? {} : { deviceId: value.deviceId }, ...relay ? { relay } : {} };
 };
 var unescapeMount = (field) => field.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
 var covers = (mountPoint, target) => mountPoint === "/" || target === mountPoint || target.startsWith(`${mountPoint}/`);
@@ -2757,7 +3442,9 @@ var CHOOSE_PARENT = "Choose a parent machine in Settings Sync.";
 var NEEDS_ATTENTION = "A machine needs attention. Open Settings Sync.";
 var FROM_REMOTE_INSTANCES = "Name and connection come from Settings → Remote Instances.";
 var THIS_MACHINE_TEXT = "This is the machine Settings Sync runs on. It cannot be removed.";
-var RELAY_ONLY = (name) => `Your desktop app reaches ${name} through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On ${name}, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.`;
+var RELAY_CONNECTING_TEXT = (name) => `Connecting to ${name} through OpenChamber's relay.`;
+var DIRECT_RECHECK_MS = 2 * 60000;
+var RELAY_RETRY_MS = 4000;
 var SERVER_ID_MS = 5 * 60000;
 var NOTICE_MS = 60 * 60000;
 var LABEL_MS = 10 * 60000;
@@ -2769,8 +3456,8 @@ var BRIDGE_REQUEST_MAX = 78000;
 var SECRETS_REFUSED = "The saved access could not be read safely, so Settings Sync does not use it. Its folder must be readable by this user only.";
 var STATUS_MAX = 200;
 var clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
-var messageOf = (error) => error instanceof Error ? error.message : String(error);
-var isRecord5 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var messageOf3 = (error) => error instanceof Error ? error.message : String(error);
+var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var LOOPBACK2 = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 var isPlainHttp = (url) => {
   try {
@@ -2795,7 +3482,8 @@ var fitsBridge = (path, payload) => {
   return request.body.length <= BRIDGE_BODY_MAX && Buffer.byteLength(JSON.stringify(request)) <= BRIDGE_REQUEST_MAX;
 };
 var createControl = (deps) => {
-  const doFetch = deps.fetch ?? fetch;
+  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, ...deps.openTunnel ? { open: deps.openTunnel } : {}, log: deps.log });
+  const doFetch = relays.fetch;
   const redeem = deps.redeem ?? redeemPairing;
   const newKey = deps.newKey ?? newClaimKey;
   const wait = deps.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -2817,6 +3505,8 @@ var createControl = (deps) => {
   const timedNotices = new Map;
   const labels = new Map;
   const runtimes = new Map;
+  const routes = new Map;
+  const directTried = new Map;
   const downUntil = new Map;
   const answerMs = deps.answerMs ?? ANSWER_MS;
   const readConnections = deps.readConnections ?? (async () => []);
@@ -2839,20 +3529,28 @@ var createControl = (deps) => {
       return secret;
     } catch (error) {
       secretsRefused = true;
-      deps.log(`reading saved access for ${label}: ${messageOf(error)}`);
+      deps.log(`reading saved access for ${label}: ${messageOf3(error)}`);
       return { ok: false, code: "failed", error: SECRETS_REFUSED };
     }
   };
   const isDown = (url) => (downUntil.get(url) ?? 0) > deps.now();
   const noteDown = (url, failure) => {
+    if (relays.isRelayUrl(url)) {
+      if (failure.cause === RELAY_UNAVAILABLE || failure.cause === RELAY_REFUSED)
+        downUntil.set(url, deps.now() + DOWN_MS);
+      return;
+    }
     if (failure.cause === "TimeoutError" || failure.cause === "recent")
       downUntil.set(url, deps.now() + DOWN_MS);
   };
-  const identityOf = async (id, name, url) => {
+  const identityOf = async (id, name, url, retry = true) => {
     if (isDown(url))
       return { ok: false, code: "unreachable", error: `Cannot reach ${name}.`, cause: "recent" };
     let identity = await readIdentity(doFetch, { name, url }, stopSignal.signal, deps.timeouts?.health);
-    if (!identity.ok && identity.code === "unreachable" && !stopping) {
+    if (!identity.ok && identity.cause === "TimeoutError" && relays.isRelayUrl(url) && !stopping) {
+      deps.log(`health of ${id} timed out through the relay; trying once more on a fresh connection`);
+      identity = await readIdentity(doFetch, { name, url }, stopSignal.signal, RELAY_RETRY_MS);
+    } else if (!identity.ok && identity.code === "unreachable" && !stopping && retry && identity.cause !== RELAY_CONNECTING) {
       const timedOut = identity.cause === "TimeoutError";
       deps.log(`health of ${id} failed: ${identity.cause ?? "unknown"}${timedOut ? "" : "; trying once more in 2 s"}`);
       if (!timedOut) {
@@ -2866,34 +3564,34 @@ var createControl = (deps) => {
       noteDown(url, identity);
     return identity;
   };
-  const targetOf = async (id) => {
-    const record = machine(id);
-    if (!record)
-      return { ok: false, code: "failed", error: "That machine is not in the list any more." };
-    let url;
-    let bearer;
-    let expected = record.serverId;
+  const reachOf = async (record) => {
     if (record.source === "app") {
       const connection = connections.find((entry) => entry.key === record.appKey);
       if (!connection)
         return { ok: false, code: "failed", error: `${record.name} is not in Settings → Remote Instances any more.` };
-      if (connection.relayOnly)
-        return { ok: false, code: "failed", error: RELAY_ONLY(connection.name) };
-      ({ url, token: bearer } = connection);
-      expected = connection.serverId ?? expected;
-    } else {
-      const secret = await secretOf(secretNameOf(id), id);
-      if (secret && "ok" in secret)
-        return secret;
-      if (!secret)
-        return { ok: false, code: "unauthorized", error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
-      ({ url, bearer } = secret);
+      const expected = connection.relay?.serverId ?? connection.serverId ?? record.serverId;
+      return { direct: connection.url, bearer: connection.token, ...connection.relay ? { relay: connection.relay } : {}, ...expected === undefined ? {} : { expected } };
     }
-    if (expected === undefined && record.source === "app") {
-      const identity = await identityOf(id, record.name, url);
-      if (!identity.ok)
-        return identity;
-      runtimes.set(id, identity.runtime ?? "web");
+    return linkReach(record);
+  };
+  const linkReach = async (record) => {
+    const secret = await secretOf(secretNameOf(record.id), record.id);
+    if (secret && "ok" in secret)
+      return secret;
+    if (!secret)
+      return { ok: false, code: "unauthorized", error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
+    const expected = secret.relay?.serverId ?? record.serverId;
+    return { direct: secret.url, bearer: secret.bearer, ...secret.relay ? { relay: secret.relay } : {}, ...expected === undefined ? {} : { expected } };
+  };
+  const verify = async (record, url, expected, retry) => {
+    const id = record.id;
+    if (expected === undefined && record.source !== "app")
+      return { ok: true };
+    const identity = await identityOf(id, record.name, url, retry);
+    if (!identity.ok)
+      return identity;
+    runtimes.set(id, identity.runtime ?? "web");
+    if (expected === undefined) {
       if (identity.serverId !== undefined && machine(id)) {
         const learned = identity.serverId;
         await deps.store.update((draft) => {
@@ -2902,20 +3600,53 @@ var createControl = (deps) => {
             entry.serverId = learned;
         });
       }
+      return { ok: true };
     }
-    if (expected !== undefined) {
+    if (identity.serverId !== expected || record.serverId !== undefined && identity.serverId !== record.serverId)
+      return { ok: false, code: "otherMachine", error: OTHER_MACHINE };
+    return { ok: true };
+  };
+  const routeTo = async (record, reach) => {
+    const id = record.id;
+    const chosen = (url, via) => {
+      if (routes.get(id) !== via)
+        deps.log(`${id} is reached ${via === "relay" ? "through the relay" : "directly"}`);
+      routes.set(id, via);
+      return { id, name: record.name, url, bearer: reach.bearer };
+    };
+    if (!reach.relay) {
+      if (!reach.direct)
+        return { ok: false, code: "unreachable", error: `Cannot reach ${record.name}.` };
       if (mismatched.has(id))
         return { ok: false, code: "otherMachine", error: OTHER_MACHINE };
-      const identity = await identityOf(id, record.name, url);
-      if (!identity.ok)
-        return identity;
-      runtimes.set(id, identity.runtime ?? "web");
-      if (identity.serverId !== expected || record.serverId !== undefined && identity.serverId !== record.serverId) {
-        mismatched.add(id);
-        return { ok: false, code: "otherMachine", error: OTHER_MACHINE };
+      const checked = await verify(record, reach.direct, reach.expected, true);
+      if (!checked.ok) {
+        if (checked.code === "otherMachine")
+          mismatched.add(id);
+        return checked;
       }
+      return chosen(reach.direct, "direct");
     }
-    return { id, name: record.name, url, bearer };
+    if (reach.direct && (routes.get(id) !== "relay" || deps.now() - (directTried.get(id) ?? 0) >= DIRECT_RECHECK_MS)) {
+      directTried.set(id, deps.now());
+      const checked = await verify(record, reach.direct, reach.expected, false);
+      if (checked.ok)
+        return chosen(reach.direct, "direct");
+    }
+    const relayUrl = relays.urlFor(reach.relay);
+    const checked = await verify(record, relayUrl, reach.expected, false);
+    if (!checked.ok)
+      return checked;
+    return chosen(relayUrl, "relay");
+  };
+  const targetOf = async (id) => {
+    const record = machine(id);
+    if (!record)
+      return { ok: false, code: "failed", error: "That machine is not in the list any more." };
+    const reach = await reachOf(record);
+    if ("ok" in reach)
+      return reach;
+    return routeTo(record, reach);
   };
   const mainWindowOf = (id) => {
     const record = machine(id);
@@ -2929,7 +3660,7 @@ var createControl = (deps) => {
     const secret = await secretOf(claimNameOf(id), id);
     return secret && !("ok" in secret) ? secret.bearer : undefined;
   };
-  const bridgeOnce = (target, path, payload) => callBridge(doFetch, target, peerRequest(path, payload), stopSignal.signal, deps.timeouts?.bridge);
+  const bridgeOnce = (target, path, payload, timeoutMs = deps.timeouts?.bridge) => callBridge(doFetch, target, peerRequest(path, payload), stopSignal.signal, timeoutMs);
   const bridgeTo = async (target, path, payload, mode = "read") => {
     if (isDown(target.url))
       return { ok: false, code: "unreachable", error: `Cannot reach ${target.name}.`, cause: "recent" };
@@ -2938,7 +3669,11 @@ var createControl = (deps) => {
       return first;
     const failure = first;
     noteDown(target.url, failure);
-    const again = failure.cause !== "TimeoutError" && (mode === "read" || failure.notSent === true);
+    if (mode === "read" && failure.cause === "TimeoutError" && relays.isRelayUrl(target.url)) {
+      deps.log(`bridge ${path} to ${target.id || "new machine"} timed out through the relay; trying once more on a fresh connection`);
+      return bridgeOnce(target, path, payload, RELAY_RETRY_MS);
+    }
+    const again = failure.cause !== "TimeoutError" && failure.cause !== RELAY_CONNECTING && failure.cause !== RELAY_UNAVAILABLE && failure.cause !== RELAY_REFUSED && (mode === "read" || failure.notSent === true);
     deps.log(`bridge ${path} to ${target.id || "new machine"} failed: ${failure.cause ?? "unknown"}${again ? "; trying once more in 2 s" : ""}`);
     if (!again)
       return first;
@@ -3003,7 +3738,7 @@ var createControl = (deps) => {
       await deps.needsConfiguration(message);
     } catch (error) {
       sentMessage = undefined;
-      deps.log(`setting the extension card message: ${messageOf(error)}`);
+      deps.log(`setting the extension card message: ${messageOf3(error)}`);
     }
   };
   const compute = () => {
@@ -3059,7 +3794,7 @@ var createControl = (deps) => {
   };
   const state = async () => {
     const result = compute();
-    await persistFirstSeen(result.firstSeen).catch((error) => deps.log(`saving first-seen times: ${messageOf(error)}`));
+    await persistFirstSeen(result.firstSeen).catch((error) => deps.log(`saving first-seen times: ${messageOf3(error)}`));
     const current = data();
     const owner = await deps.peer.managedBy().catch(() => {
       return;
@@ -3067,15 +3802,15 @@ var createControl = (deps) => {
     return {
       machines: current.machines.map((item) => {
         const read = reads.get(item.id);
-        const connection = item.source === "app" ? connections.find((entry) => entry.key === item.appKey) : undefined;
         const online = read?.reachable === true;
-        const relayOnly = !online && connection?.relay === true && (connection.relayOnly === true || read?.failure?.code === "unreachable");
-        const error = relayOnly ? RELAY_ONLY(item.name) : read?.failure?.error;
+        const viaRelay = routes.get(item.id) === "relay";
+        const connecting = !online && read?.failure?.cause === RELAY_CONNECTING;
+        const error = connecting ? RELAY_CONNECTING_TEXT(item.name) : read?.failure?.error;
         return {
           id: item.id,
           name: item.name,
           online,
-          reach: online ? "direct" : relayOnly ? "relayOnly" : "offline",
+          reach: connecting || online && viaRelay ? "relay" : online ? "direct" : "offline",
           ...error ? { error } : {},
           isParent: item.id === current.parentId,
           ...read?.values !== undefined ? { lastReadAt: read.at } : {},
@@ -3086,7 +3821,7 @@ var createControl = (deps) => {
           ...read?.managedBy === undefined ? {} : { managedBy: read.managedBy },
           ...labels.get(item.id)?.label === undefined || isLocal(item) ? {} : { deviceLabel: labels.get(item.id).label },
           mainWindow: mainWindowOf(item.id),
-          plainHttp: !isLocal(item) && isPlainHttp(urlOf(item))
+          plainHttp: !isLocal(item) && !viaRelay && isPlainHttp(urlOf(item))
         };
       }),
       ...current.parentId === undefined ? {} : { parentId: current.parentId },
@@ -3150,11 +3885,11 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { kind: "problem", answer };
     const body = answer.body;
-    if (answer.status !== 200 || !isRecord5(body) || typeof body.version !== "string" || typeof body.instance !== "string")
+    if (answer.status !== 200 || !isRecord7(body) || typeof body.version !== "string" || typeof body.instance !== "string")
       return { kind: "outdated" };
     if (body.instance === controlId())
       selfIds.add(target.id);
-    const owner = isRecord5(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
+    const owner = isRecord7(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
     return { kind: "hello", hello: { version: body.version, instance: body.instance, ...owner ? { managedBy: owner } : {} } };
   };
   const peerRead = async (id) => {
@@ -3193,13 +3928,13 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { reachable: answer.code !== "unreachable", copy: "unknown", copyVersion: version, failure: { ok: false, code: answer.code === "unreachable" ? "unreachable" : "failed", error: answer.error } };
     const body = answer.body;
-    if (isRecord5(body) && body.ok === true && isRecord5(body.rows)) {
+    if (isRecord7(body) && body.ok === true && isRecord7(body.rows)) {
       const rows = body.rows;
       return { rows: Object.fromEntries(ROW_DEFS.map((row) => [row.id, rows[row.id] ?? null])) };
     }
-    if (isRecord5(body) && body.code === "notManaged")
+    if (isRecord7(body) && body.code === "notManaged")
       return { reachable: true, copy: "managedElsewhere", copyVersion: version };
-    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord5(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
+    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord7(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
   };
   const refreshLabel = async (id) => {
     const known = labels.get(id);
@@ -3214,7 +3949,7 @@ var createControl = (deps) => {
   };
   const readOne = async (id) => {
     const seq = ++readSeq;
-    await refreshLabel(id).catch((error) => deps.log(`reading the device label: ${messageOf(error)}`));
+    await refreshLabel(id).catch((error) => deps.log(`reading the device label: ${messageOf3(error)}`));
     const result = await peerRead(id);
     const previous = reads.get(id);
     if (stopping || previous && previous.seq > seq || !machine(id))
@@ -3258,7 +3993,7 @@ var createControl = (deps) => {
         if (result === "notOurs")
           timedNotices.set(`revoke-${id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
       }
-      await deps.secrets.delete(secretNameOf(id)).catch((error) => deps.log(`deleting saved access: ${messageOf(error)}`));
+      await deps.secrets.delete(secretNameOf(id)).catch((error) => deps.log(`deleting saved access: ${messageOf3(error)}`));
       await deps.store.update((draft) => {
         const entry = draft.machines.find((item) => item.id === id);
         if (entry)
@@ -3272,10 +4007,10 @@ var createControl = (deps) => {
     const list = ids ?? data().machines.map((item) => item.id);
     await Promise.all(list.map(readOne));
     await afterRead();
-    await Promise.all(list.map((id) => revokePending(id).catch((error) => deps.log(`removing the old device entry: ${messageOf(error)}`))));
+    await Promise.all(list.map((id) => revokePending(id).catch((error) => deps.log(`removing the old device entry: ${messageOf3(error)}`))));
     const claims = list.filter((id) => machine(id)?.pendingClaim && reads.get(id)?.reachable === true);
     for (const id of claims) {
-      await claimIfFree(id).catch((error) => deps.log(`claiming ${id}: ${messageOf(error)}`));
+      await claimIfFree(id).catch((error) => deps.log(`claiming ${id}: ${messageOf3(error)}`));
       await deps.store.update((draft) => {
         const entry = draft.machines.find((item) => item.id === id);
         if (entry)
@@ -3312,10 +4047,10 @@ var createControl = (deps) => {
     if (current === undefined)
       await deps.secrets.set(claimNameOf(id), { url: target.url, bearer: key });
     const sent = await bridgeTo(target, PEER_PATHS.claim, { controlId: controlId(), controlName: deps.controlName, key, currentKey: key }, "write");
-    if (sent.ok && sent.status === 200 && isRecord5(sent.body) && sent.body.ok === true)
+    if (sent.ok && sent.status === 200 && isRecord7(sent.body) && sent.body.ok === true)
       return { ok: true };
-    const owner = sent.ok && isRecord5(sent.body) && isRecord5(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
-    const refused = sent.ok && sent.status === 200 && isRecord5(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
+    const owner = sent.ok && isRecord7(sent.body) && isRecord7(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
+    const refused = sent.ok && sent.status === 200 && isRecord7(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
     if (refused && current === undefined)
       await deps.secrets.delete(claimNameOf(id)).catch(() => {});
     return { ok: false, ambiguous: !refused, text: sent.ok ? `Settings Sync on ${target.name} did not accept this machine.` : sent.error, ...owner ? { managedBy: owner } : {} };
@@ -3363,14 +4098,11 @@ var createControl = (deps) => {
       return secret;
     if (!secret)
       return;
-    if (record.serverId !== undefined) {
-      const identity = await identityOf(record.id, record.name, secret.url);
-      if (!identity.ok)
-        return identity;
-      if (identity.serverId !== record.serverId)
-        return { ok: false, code: "otherMachine", error: OTHER_MACHINE };
-    }
-    return { target: { id: record.id, name: record.name, url: secret.url, bearer: secret.bearer }, ...secret.deviceId === undefined ? {} : { deviceId: secret.deviceId } };
+    const expected = secret.relay?.serverId ?? record.serverId;
+    const target = await routeTo({ ...record, source: "link" }, { direct: secret.url, bearer: secret.bearer, ...secret.relay ? { relay: secret.relay } : {}, ...expected === undefined ? {} : { expected } });
+    if ("ok" in target)
+      return target;
+    return { target, ...secret.deviceId === undefined ? {} : { deviceId: secret.deviceId } };
   };
   const revokeLink = async (record) => {
     const link = await linkTarget(record);
@@ -3381,11 +4113,13 @@ var createControl = (deps) => {
       timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
     else if (result === "failed")
       timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: "warning", text: `Settings Sync could not remove its device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
-    await deps.secrets.delete(secretNameOf(record.id)).catch((error) => deps.log(`deleting saved access: ${messageOf(error)}`));
+    await deps.secrets.delete(secretNameOf(record.id)).catch((error) => deps.log(`deleting saved access: ${messageOf3(error)}`));
   };
   const forget = (id) => {
     reads.delete(id);
     runtimes.delete(id);
+    routes.delete(id);
+    directTried.delete(id);
     labels.delete(id);
     selfIds.delete(id);
     mismatched.delete(id);
@@ -3412,11 +4146,9 @@ var createControl = (deps) => {
       return refusal("alreadyAdded", `This machine is already in the list as ${early.name}.`);
     let redeemed;
     try {
-      redeemed = await redeem(input.link, { signal: stopSignal.signal, fetch: doFetch, timeoutMs: 6000 });
+      redeemed = await redeem(input.link, { signal: stopSignal.signal, fetch: doFetch, timeoutMs: 6000, relayUrlFor: relays.urlFor, warm: relays.warm });
     } catch (error) {
       if (error instanceof TransportError) {
-        if (error.code === "RelayOnly")
-          return refusal("relayOnly", "This link only works through the OpenChamber relay. Settings Sync needs a direct address: the machine must be reachable on the home network or through a VPN.");
         if (error.code === "BadLink")
           return refusal("badLink", error.message);
         if (error.code === "Unreachable" || error.code === "Stopped")
@@ -3425,9 +4157,10 @@ var createControl = (deps) => {
       }
       throw error;
     }
+    const direct = redeemed.direct ?? (relays.isRelayUrl(redeemed.url) ? undefined : redeemed.url);
     const fallback = (() => {
       try {
-        return new URL(redeemed.url).hostname;
+        return direct ? new URL(direct).hostname : "Machine";
       } catch {
         return "Machine";
       }
@@ -3444,14 +4177,14 @@ var createControl = (deps) => {
       return refusal("unauthorized", "The machine accepted the link but then refused it. Create a new device link and try again.");
     if (!probe.ok && probe.code === "unreachable")
       return refusal("unreachable", "The machine accepted the link but then did not answer. Check that it is reachable from here, then try again with a new device link.");
-    const late = duplicate(redeemed.url, serverId);
+    const late = duplicate(direct, serverId);
     if (late)
       return refusal("alreadyAdded", `This machine is already in the list as ${late.name}.`);
     const id = deps.newId();
-    await deps.secrets.set(secretNameOf(id), { url: redeemed.url, bearer: redeemed.bearer, deviceId: redeemed.deviceId });
+    await deps.secrets.set(secretNameOf(id), { url: direct ?? "", bearer: redeemed.bearer, deviceId: redeemed.deviceId, ...redeemed.relay ? { relay: redeemed.relay } : {} });
     try {
       await deps.store.update((draft) => {
-        draft.machines.push({ id, name, url: redeemed.url, ...serverId ? { serverId } : {}, addedAt: deps.now(), source: "link" });
+        draft.machines.push({ id, name, url: direct ?? "", ...serverId ? { serverId } : {}, addedAt: deps.now(), source: "link" });
         draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
         history(draft, `Added ${name}.`, { kind: "machineAdded", to: id });
       });
@@ -3506,8 +4239,14 @@ var createControl = (deps) => {
     }
     if (known)
       return refusal("alreadyAdded", `This machine is already in the list as ${known.name}.`);
-    const identity = await readIdentity(doFetch, { name: connection.name, url: connection.url }, stopSignal.signal, deps.timeouts?.health);
-    if (!identity.ok)
+    let url = connection.url;
+    let identity = url ? await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health) : undefined;
+    const expectedId = connection.relay?.serverId ?? connection.serverId;
+    if (connection.relay && (!identity?.ok || identity.serverId !== expectedId)) {
+      url = relays.urlFor(connection.relay);
+      identity = await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health);
+    }
+    if (!identity?.ok)
       return refusal("unreachable", `${connection.name} does not answer. Check that it is on and reachable from here.`);
     if (connection.serverId !== undefined && identity.serverId !== connection.serverId)
       return refusal("identityMismatch", `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
@@ -3521,7 +4260,7 @@ var createControl = (deps) => {
     if (twin)
       return refusal("alreadyAdded", `This machine is already in the list as ${twin.name}.`);
     if (key !== LOCAL_KEY) {
-      const probe = await bridgeTo({ id: "", name: connection.name, url: connection.url, bearer: connection.token }, PEER_PATHS.hello, {});
+      const probe = await bridgeTo({ id: "", name: connection.name, url, bearer: connection.token }, PEER_PATHS.hello, {});
       if (!probe.ok && probe.code === "unauthorized")
         return refusal("unauthorized", `${connection.name} refused the connection from Remote Instances. Connect it again there.`);
       if (!probe.ok && probe.code === "unreachable")
@@ -3541,11 +4280,16 @@ var createControl = (deps) => {
     return answer();
   };
   const addApp = (key) => exclusive(async () => {
+    if (!data().machines.some((item) => item.appKey === key))
+      await syncConnections();
     if (data().hiddenKeys.includes(key) && connections.some((entry) => entry.key === key))
       return showInner(key);
     const existing = data().machines.find((item) => item.appKey === key);
-    if (existing)
+    if (existing) {
+      if (!reads.has(existing.id))
+        await readAll([existing.id]);
       return answer();
+    }
     return addAppInner(key);
   });
   const showInner = async (key) => {
@@ -3726,7 +4470,7 @@ var createControl = (deps) => {
         timedNotices.delete(`install-${id}`);
       else
         timedNotices.set(`install-${id}`, { at: deps.now(), tone: "warning", text: late.text });
-    }, (error) => deps.log(`installing in the background: ${messageOf(error)}`));
+    }, (error) => deps.log(`installing in the background: ${messageOf3(error)}`));
     return { ok: true, state: await state(), text };
   };
   const takeOver = (id) => exclusive(async () => {
@@ -3804,13 +4548,13 @@ var createControl = (deps) => {
     };
     const mapAnswer = (rows, answer) => {
       const body = answer;
-      if (!isRecord5(body) || body.ok !== true || !Array.isArray(body.results)) {
-        const text = isRecord5(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord5(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
+      if (!isRecord7(body) || body.ok !== true || !Array.isArray(body.results)) {
+        const text = isRecord7(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord7(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
         fill(rows, { result: "failed", text });
         return;
       }
       for (const row of rows) {
-        const got = body.results.find((entry) => isRecord5(entry) && entry.rowId === row.rowId)?.result;
+        const got = body.results.find((entry) => isRecord7(entry) && entry.rowId === row.rowId)?.result;
         results[row.rowId] = got === "applied" ? { result: "written" } : got === "stale" ? { result: "stale" } : { result: "failed", text: `The value cannot be used on ${name}.` };
       }
     };
@@ -3939,7 +4683,7 @@ var createControl = (deps) => {
         readBack(item, uncertain, final, () => cancelled).then((done) => {
           if (done)
             settled = true;
-        }).catch((error) => deps.log(`read-back: ${messageOf(error)}`));
+        }).catch((error) => deps.log(`read-back: ${messageOf3(error)}`));
       }, ms);
       const cancel = () => {
         cancelled = true;
@@ -3996,7 +4740,7 @@ var createControl = (deps) => {
     return answer();
   });
   const poll = () => {
-    polling ??= exclusive(syncConnections).catch((error) => deps.log(`reading Remote Instances: ${messageOf(error)}`)).then(() => readAll()).catch((error) => deps.log(`reading machines: ${messageOf(error)}`)).finally(() => {
+    polling ??= exclusive(syncConnections).catch((error) => deps.log(`reading Remote Instances: ${messageOf3(error)}`)).then(() => readAll()).catch((error) => deps.log(`reading machines: ${messageOf3(error)}`)).finally(() => {
       polling = undefined;
     });
     return polling;
@@ -4016,6 +4760,10 @@ var createControl = (deps) => {
     await within(poll(), answerMs);
     return answer();
   };
+  relays.onReady(() => {
+    if (!stopping)
+      poll();
+  });
   const schedule = () => {
     if (stopping)
       return;
@@ -4036,6 +4784,7 @@ var createControl = (deps) => {
         cancel();
       timers.clear();
       stopSignal.abort();
+      relays.close();
       await Promise.race([Promise.all([queue, polling]), new Promise((resolve) => setTimeout(resolve, 5000))]);
     },
     controlId,
@@ -4166,25 +4915,25 @@ var APP_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 var CHANGED_ON = new Set(["parent", "machine", "unknown"]);
 var HISTORY_KINDS = new Set(["applied", "didNotStick", "parent", "follow", "keepDifferent", "machineAdded", "machineRemoved", "machineRenamed"]);
 var emptyData = () => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false, hiddenKeys: [] });
-var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var isTime = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-var entries = (value) => isRecord6(value) ? Object.entries(value) : [];
+var entries = (value) => isRecord8(value) ? Object.entries(value) : [];
 var pairOf = (key, ids) => {
   const split = key.indexOf("|");
   return split > 0 && ids.has(key.slice(0, split)) && ROW_BY_ID.has(key.slice(split + 1));
 };
 var sanitize = (raw) => {
-  if (!isRecord6(raw) || raw.version !== 1)
+  if (!isRecord8(raw) || raw.version !== 1)
     throw new Error("unsupported control file");
   const data = emptyData();
   for (const item of Array.isArray(raw.machines) ? raw.machines : []) {
-    if (!isRecord6(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
+    if (!isRecord8(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
       continue;
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== "string" || !isTime(item.addedAt))
       continue;
     const app = item.source === "app";
-    if (!(app && item.url === "")) {
+    if (item.url !== "") {
       let url;
       try {
         url = new URL(item.url);
@@ -4212,25 +4961,25 @@ var sanitize = (raw) => {
   if (typeof raw.parentId === "string" && ids.has(raw.parentId))
     data.parentId = raw.parentId;
   for (const id of ids) {
-    const saved = isRecord6(raw.follow) ? raw.follow[id] : undefined;
+    const saved = isRecord8(raw.follow) ? raw.follow[id] : undefined;
     const categories = defaultCategories();
     for (const category of CATEGORY_IDS) {
-      const on = isRecord6(saved) && isRecord6(saved.categories) ? saved.categories[category] : undefined;
+      const on = isRecord8(saved) && isRecord8(saved.categories) ? saved.categories[category] : undefined;
       if (typeof on === "boolean")
         categories[category] = on;
     }
-    const kept = isRecord6(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
+    const kept = isRecord8(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
     data.follow[id] = { categories, keepDifferent: [...new Set(kept.filter((row) => typeof row === "string" && ROW_BY_ID.has(row)))] };
   }
   for (const [key, value] of entries(raw.firstSeen)) {
-    if (!pairOf(key, ids) || !isRecord6(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
+    if (!pairOf(key, ids) || !isRecord8(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
       continue;
     if (typeof value.parentHash !== "string" || !HASH.test(value.parentHash) || typeof value.machineHash !== "string" || !HASH.test(value.machineHash))
       continue;
     data.firstSeen[key] = { since: value.since, changedOn: value.changedOn, parentHash: value.parentHash, machineHash: value.machineHash };
   }
   for (const [key, value] of entries(raw.didNotStick)) {
-    if (pairOf(key, ids) && isRecord6(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
+    if (pairOf(key, ids) && isRecord8(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
       data.didNotStick[key] = { at: value.at, hash: value.hash };
   }
   if (isTime(raw.lastSeenAt))
@@ -4241,7 +4990,7 @@ var sanitize = (raw) => {
   if (typeof raw.controlId === "string" && MACHINE_ID.test(raw.controlId))
     data.controlId = raw.controlId;
   for (const item of Array.isArray(raw.history) ? raw.history.slice(-HISTORY_KEPT) : []) {
-    if (!isRecord6(item) || !isTime(item.at) || typeof item.text !== "string")
+    if (!isRecord8(item) || !isTime(item.at) || typeof item.text !== "string")
       continue;
     const entry = { at: item.at, text: item.text.slice(0, 500) };
     if (typeof item.kind === "string" && HISTORY_KINDS.has(item.kind))
@@ -4547,7 +5296,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.6.1",
+  version: "0.7.0",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -4607,7 +5356,7 @@ var package_default = {
 
 // src/service/main.ts
 var log = (message) => console.error(`openchamber-sync: ${message}`);
-var messageOf2 = (error) => error instanceof Error ? error.message : String(error);
+var messageOf4 = (error) => error instanceof Error ? error.message : String(error);
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 var dataDirSetting = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? "";
@@ -4619,18 +5368,20 @@ var dataDir = path7.resolve(dataDirSetting);
 var instanceDir = path7.dirname(path7.dirname(dataDir));
 var packageRoot = path7.dirname(path7.dirname(fileURLToPath(import.meta.url)));
 var host = createServiceHost({ env: process.env });
-var newId = () => randomBytes2(8).toString("hex");
+var newId = () => randomBytes3(8).toString("hex");
 var store = await openStore(dataDir);
 if (!store.get().controlId) {
   await store.update((draft) => {
     draft.controlId ??= newId();
   });
 }
+var relays = createRelays({ appVersion: package_default.version, log });
 var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", log });
 var control = createControl({
   store,
   secrets: cacheSecrets(await openSecrets(dataDir)),
-  availability: createAvailability(),
+  availability: createAvailability({ fetch: relays.fetch }),
+  relays,
   peer,
   version: package_default.version,
   controlName: machineText(os2.hostname().slice(0, 60), false) ?? "another machine",
@@ -4646,16 +5397,16 @@ var control = createControl({
   },
   log
 });
-process.on("unhandledRejection", (error) => log(`unexpected failure: ${messageOf2(error)}`));
+process.on("unhandledRejection", (error) => log(`unexpected failure: ${messageOf4(error)}`));
 var server = http.createServer(createHandler({ token, control, peer, log }));
 server.listen(port, "127.0.0.1");
-control.start().catch((error) => log(`starting: ${messageOf2(error)}`));
+control.start().catch((error) => log(`starting: ${messageOf4(error)}`));
 var stopping = false;
 var shutdown = () => {
   if (stopping)
     return;
   stopping = true;
-  control.stop().catch((error) => log(`stopping: ${messageOf2(error)}`)).finally(() => {
+  control.stop().catch((error) => log(`stopping: ${messageOf4(error)}`)).finally(() => {
     server.close();
     process.exit(0);
   });

@@ -128,8 +128,7 @@ const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machi
 const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
   const parent = state.machines.find((machine) => machine.id === state.parentId);
   const alone = state.machines.length === 1;
-  const away = state.machines.filter((machine) => machine.id !== state.parentId && !machine.online && machine.reach !== 'relayOnly');
-  const relayed = state.machines.filter((machine) => machine.id !== state.parentId && machine.reach === 'relayOnly');
+  const away = state.machines.filter((machine) => machine.id !== state.parentId && !machine.online && machine.reach !== 'relay');
   const { differences, new: fresh } = state.counts;
   const summary = box(root, 'ss-summary');
   summary.dataset.focus = 'summary';
@@ -145,7 +144,6 @@ const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
   if (alone) note(root, 'info', 'Add another machine to compare.');
   else if (!parent) note(root, 'info', 'The parent is the machine the others are compared with. Pick it below; nothing changes on any machine.');
   else if (!parent.online) scope.hold(mountBanner(root, { tone: 'warning', title: `${parent.name} does not answer`, body: closed(`${machineProblem(parent) ? `${machineProblem(parent)} ` : ''}Differences show again when it is back. Or choose another parent`) }));
-  else if (relayed.length > 0 && away.length === 0) note(root, 'warning', `${relayed.map((machine) => machine.name).join(', ')} ${relayed.length === 1 ? 'is' : 'are'} only reachable through the relay. Open ${relayed.length === 1 ? 'its' : 'their'} Settings to see how to fix it.`);
   else if (away.length > 0) note(root, 'warning', `${away.map((machine) => machine.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} offline. ${away.length === 1 ? 'Its' : 'Their'} differences show when ${away.length === 1 ? 'it is' : 'they are'} back.`);
   else if (differences > 0) note(root, 'muted', 'Each Copy button says from which machine to which. Nothing changes until you click.');
   else note(root, 'muted', 'Every machine matches the parent in what it follows. A new difference shows up here.');

@@ -4,9 +4,11 @@ import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { relayInfoOf } from './relay/crypto.ts';
+import type { RelayInfo } from './relay/crypto.ts';
 
 export type SecretName = `machine-${string}` | `claim-${string}`;
-export interface Secret { url: string; bearer: string; deviceId?: string }
+export interface Secret { url: string; bearer: string; deviceId?: string; relay?: RelayInfo }
 export interface Secrets {
   get(name: SecretName): Promise<Secret | undefined>;
   set(name: SecretName, value: Secret): Promise<void>;
@@ -61,7 +63,8 @@ const toSecret = (raw: unknown): Secret => {
   if (typeof value !== 'object' || value === null || typeof value.url !== 'string' || typeof value.bearer !== 'string' || (value.deviceId !== undefined && typeof value.deviceId !== 'string')) {
     throw new Error('secret has the wrong shape');
   }
-  return { url: value.url, bearer: value.bearer, ...(value.deviceId === undefined ? {} : { deviceId: value.deviceId }) };
+  const relay = relayInfoOf(value.relay);
+  return { url: value.url, bearer: value.bearer, ...(value.deviceId === undefined ? {} : { deviceId: value.deviceId }), ...(relay ? { relay } : {}) };
 };
 
 const unescapeMount = (field: string): string => field.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));

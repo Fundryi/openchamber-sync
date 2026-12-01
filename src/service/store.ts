@@ -56,7 +56,7 @@ export const sanitize = (raw: unknown): ControlData => {
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== 'string' || !isTime(item.addedAt)) continue;
     const app = item.source === 'app';
-    if (!(app && item.url === '')) {
+    if (item.url !== '') {
       let url: URL;
       try {
         url = new URL(item.url);

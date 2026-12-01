@@ -10,6 +10,7 @@ import { createControl } from './control.ts';
 import { machineText } from './names.ts';
 import { packageZip } from './package-zip.ts';
 import { createPeer } from './peer.ts';
+import { createRelays } from './relay/relays.ts';
 import { createHandler } from './routes.ts';
 import { cacheSecrets } from './secret-cache.ts';
 import { openSecrets } from './secure-file.ts';
@@ -38,12 +39,14 @@ if (!store.get().controlId) {
     draft.controlId ??= newId();
   });
 }
+const relays = createRelays({ appVersion: manifest.version, log });
 const peer = createPeer({ instanceDir, dataDir, version: manifest.version, instanceId: () => store.get().controlId ?? '', log });
 
 const control = createControl({
   store,
   secrets: cacheSecrets(await openSecrets(dataDir)),
-  availability: createAvailability(),
+  availability: createAvailability({ fetch: relays.fetch }),
+  relays,
   peer,
   version: manifest.version,
   controlName: machineText(os.hostname().slice(0, 60), false) ?? 'another machine',
