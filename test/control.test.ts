@@ -11,7 +11,7 @@ import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } fro
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
 import { createAvailability } from '../src/service/availability.ts';
-import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
+import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_ONLY, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
 import { createHandler, STILL_WORKING } from '../src/service/routes.ts';
 import http from 'node:http';
 import type { State } from '../src/service/control.ts';
@@ -164,7 +164,7 @@ test('views of one setting with equal values and equal difference states share a
   const padding = (id: string) => kept.rows.find((row) => row.id === id)!.group;
   assert.deepEqual(['padding@desktop', 'padding@web', 'padding@mobile'].map(padding), ['padding@desktop+mobile', 'padding@web', 'padding@desktop+mobile']);
   assert.deepEqual(kept.counts, { differences: 1, new: 1 });
-  assert.deepEqual(statusRows({ machines: [{ id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false }], counts: result.counts, notices: [] }).rows, [{ kind: 'line', id: 'sync-differences', label: '4 differences, 4 new' }]);
+  assert.deepEqual(statusRows({ machines: [{ id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false, reach: 'direct' as const }], counts: result.counts, notices: [] }).rows, [{ kind: 'line', id: 'sync-differences', label: '4 differences, 4 new' }]);
 });
 
 test('an offline machine shows no values and no differences, and keeps its first-seen times', () => {
@@ -209,7 +209,7 @@ test('the store saves choices atomically, drops unknown entries, and sets aside 
 });
 
 test('every /status answer parses with the app\'s strict status schema', () => {
-  const machine = { id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false };
+  const machine = { id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false, reach: 'direct' as const };
   const views = [
     statusRows({ machines: [], counts: { differences: 0, new: 0 }, notices: [] }),
     statusRows({ machines: [machine], counts: { differences: 1, new: 0 }, notices: [{ id: 'one-machine', tone: 'info', text: 'Add another machine to compare.' }] }),
@@ -1433,14 +1433,14 @@ test('every Remote Instances entry becomes a machine on its own, hidden ones sta
   const c = await w.control({ localFields: { locale: 'de' }, connections: [
     { key: 'local', name: 'This PC', url: LOCAL_URL, token: local.token },
     { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token },
-    { key: 'mac', name: 'Mac', url: '', token: 'relay-token', serverId: 'relay-mac', relayOnly: true },
+    { key: 'mac', name: 'Mac', url: '', token: 'relay-token', serverId: 'relay-mac', relayOnly: true, relay: true },
   ] });
   await c.control.start();
   let state = await c.control.state();
   assert.deepEqual(state.machines.map((machine) => [machine.name, machine.source, machine.copy]), [['This PC', 'app', 'ready'], ['Server', 'app', 'ready'], ['Mac', 'app', 'unknown']]);
   assert.deepEqual((await target.peer!.hello()).managedBy?.id, c.control.controlId());
   const mac = state.machines.find((machine) => machine.name === 'Mac')!;
-  assert.deepEqual([mac.online, mac.error], [false, "Mac is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine."]);
+  assert.deepEqual([mac.online, mac.reach, mac.error], [false, 'relayOnly', RELAY_ONLY('Mac')]);
   assert.ok(!w.calls.some((call) => call.includes('relay-token')));
   assert.deepEqual(state.hiddenConnections, []);
   const server = state.machines.find((machine) => machine.name === 'Server')!;
@@ -1467,5 +1467,40 @@ test('a device link that is cut off or not a device link at all gets a plain exp
   assert.throws(() => parsePairingLink('https://example.test/some/page'), { message: NOT_A_LINK });
   assert.throws(() => parsePairingLink('just some words'), { message: NOT_A_LINK });
   assert.throws(() => parsePairingLink(`openchamber://connect?v=2&p=${Buffer.from('hello').toString('base64url')}`), { message: NOT_A_LINK });
+});
+
+test('a Remote Instances entry whose direct address is loopback counts as having none, and its token never goes there', () => {
+  const relay = { relayUrl: 'wss://relay.example', serverId: 'srv-relay', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } };
+  const parsed = parseAppConnections({ desktopHosts: [
+    { id: 'pc', label: 'PC', url: 'http://127.0.0.1:47210', apiUrl: 'http://localhost:47210', clientToken: 'pc-token', relay },
+    { id: 'lan', label: 'Server', url: 'http://192.0.2.40:3000', clientToken: 'srv-token', relay },
+    { id: 'loop', label: 'Loop', url: 'http://[::1]:3000', clientToken: 'loop-token' },
+    { id: 'mixed', label: 'Mixed', url: 'http://192.0.2.41:3000', apiUrl: 'http://127.0.0.1:3000', clientToken: 'mixed-token' },
+  ] });
+  assert.deepEqual(parsed, [
+    { key: 'pc', name: 'PC', url: '', token: 'pc-token', serverId: 'srv-relay', relayOnly: true, relay: true },
+    { key: 'lan', name: 'Server', url: 'http://192.0.2.40:3000', token: 'srv-token', serverId: 'srv-relay', relay: true },
+    { key: 'mixed', name: 'Mixed', url: 'http://192.0.2.41:3000', token: 'mixed-token' },
+  ]);
+});
+
+test('a machine the desktop app reaches only through the relay shows as relay only; one without a relay stays offline', async (t) => {
+  const w = await world(t);
+  const relayed = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const plain = await w.remote('http://192.0.2.30:3000', { fields: { locale: 'en' } });
+  const c = await w.control({ connections: [
+    { key: 'mac', name: 'Mac', url: REMOTE_URL, token: relayed.token, serverId: relayed.serverId, relay: true },
+    { key: 'nas', name: 'NAS', url: 'http://192.0.2.30:3000', token: plain.token },
+  ] });
+  await c.control.start();
+  let state = await c.control.state();
+  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.reach]), [['Mac', 'direct'], ['NAS', 'direct']]);
+  relayed.down = true;
+  plain.down = true;
+  state = ok(await c.control.refresh());
+  const mac = state.machines.find((machine) => machine.name === 'Mac')!;
+  const nas = state.machines.find((machine) => machine.name === 'NAS')!;
+  assert.deepEqual([mac.online, mac.reach, mac.error], [false, 'relayOnly', RELAY_ONLY('Mac')]);
+  assert.deepEqual([nas.online, nas.reach, nas.error], [false, 'offline', 'Cannot reach NAS.']);
 });
 

@@ -235,6 +235,8 @@ var SETTINGS_FILE = "settings.json";
 var MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 var MAX_HOSTS = 100;
 var KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+var LOOPBACK = /^(localhost|.*\.localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0)$/i;
+var isLoopback = (url) => LOOPBACK.test(new URL(url).hostname);
 var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var text = (value) => typeof value === "string" ? value.trim() : "";
 var directUrl = (value) => {
@@ -267,15 +269,15 @@ var parseAppConnections = (root) => {
       continue;
     const key = text(host.id);
     const token = text(host.clientToken);
-    const url = directUrl(host.apiUrl) ?? directUrl(host.url);
+    const url = [directUrl(host.apiUrl), directUrl(host.url)].find((candidate) => candidate !== undefined && !isLoopback(candidate));
     const serverId = isRecord(host.relay) ? text(host.relay.serverId) : "";
     if (!KEY.test(key) || key === LOCAL_KEY || !token || !url && !serverId || connections.some((known) => known.key === key))
       continue;
     if (!url) {
-      connections.push({ key, name: nameFor(host.label, undefined), url: "", token, serverId, relayOnly: true });
+      connections.push({ key, name: nameFor(host.label, undefined), url: "", token, serverId, relayOnly: true, relay: true });
       continue;
     }
-    connections.push({ key, name: nameFor(host.label, url), url, token, ...serverId ? { serverId } : {} });
+    connections.push({ key, name: nameFor(host.label, url), url, token, ...serverId ? { serverId, relay: true } : {} });
   }
   return connections;
 };
@@ -2755,7 +2757,7 @@ var CHOOSE_PARENT = "Choose a parent machine in Settings Sync.";
 var NEEDS_ATTENTION = "A machine needs attention. Open Settings Sync.";
 var FROM_REMOTE_INSTANCES = "Name and connection come from Settings → Remote Instances.";
 var THIS_MACHINE_TEXT = "This is the machine Settings Sync runs on. It cannot be removed.";
-var RELAY_ONLY = (name) => `${name} is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine.`;
+var RELAY_ONLY = (name) => `Your desktop app reaches ${name} through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On ${name}, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.`;
 var SERVER_ID_MS = 5 * 60000;
 var NOTICE_MS = 60 * 60000;
 var LABEL_MS = 10 * 60000;
@@ -2769,11 +2771,11 @@ var STATUS_MAX = 200;
 var clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 var messageOf = (error) => error instanceof Error ? error.message : String(error);
 var isRecord5 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+var LOOPBACK2 = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 var isPlainHttp = (url) => {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "http:" && !LOOPBACK.test(parsed.hostname);
+    return parsed.protocol === "http:" && !LOOPBACK2.test(parsed.hostname);
   } catch {
     return false;
   }
@@ -3065,11 +3067,16 @@ var createControl = (deps) => {
     return {
       machines: current.machines.map((item) => {
         const read = reads.get(item.id);
+        const connection = item.source === "app" ? connections.find((entry) => entry.key === item.appKey) : undefined;
+        const online = read?.reachable === true;
+        const relayOnly = !online && connection?.relay === true && (connection.relayOnly === true || read?.failure?.code === "unreachable");
+        const error = relayOnly ? RELAY_ONLY(item.name) : read?.failure?.error;
         return {
           id: item.id,
           name: item.name,
-          online: read?.reachable === true,
-          ...read?.failure ? { error: read.failure.error } : {},
+          online,
+          reach: online ? "direct" : relayOnly ? "relayOnly" : "offline",
+          ...error ? { error } : {},
           isParent: item.id === current.parentId,
           ...read?.values !== undefined ? { lastReadAt: read.at } : {},
           source: item.source,
@@ -4540,7 +4547,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.6.0",
+  version: "0.6.1",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",

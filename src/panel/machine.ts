@@ -5,7 +5,7 @@ import { keptBundles } from './model.ts';
 import { keepRows } from './overview.ts';
 import type { App, Machine, State } from './types.ts';
 import { FROM_REMOTE } from './client.ts';
-import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, STOP_CONFIRM, viewsLabel } from './words.ts';
+import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, statusWord, STOP_CONFIRM, viewsLabel } from './words.ts';
 
 const ui: { id?: string; name: string; removing: boolean } = { name: '', removing: false };
 
@@ -23,7 +23,7 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
   add(status, h('span', 'ss-dot')).dataset.on = String(machine.online);
   add(status, h('span', undefined, machine.online
     ? `Online${machine.lastReadAt ? ` · settings read ${ago(machine.lastReadAt, app.now())}` : ''}`
-    : `Offline.${machineProblem(machine) ? ` ${machineProblem(machine)}` : ''}`));
+    : `${statusWord(machine)}.${machineProblem(machine) ? ` ${machineProblem(machine)}` : ''}`));
   add(head, h('p', 'ss-lead', connectionLine(machine))).dataset.focus = 'connection';
   if (machine.plainHttp === true && !machine.thisMachine) add(head, h('p', 'ss-lead', PLAIN_HTTP_NOTE));
   const problem = machine.online ? machineProblem(machine) : undefined;

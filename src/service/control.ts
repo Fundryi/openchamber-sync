@@ -26,7 +26,7 @@ export const CHOOSE_PARENT = 'Choose a parent machine in Settings Sync.';
 export const NEEDS_ATTENTION = 'A machine needs attention. Open Settings Sync.';
 export const FROM_REMOTE_INSTANCES = 'Name and connection come from Settings → Remote Instances.';
 export const THIS_MACHINE_TEXT = 'This is the machine Settings Sync runs on. It cannot be removed.';
-export const RELAY_ONLY = (name: string): string => `${name} is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine.`;
+export const RELAY_ONLY = (name: string): string => `Your desktop app reaches ${name} through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On ${name}, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.`;
 const SERVER_ID_MS = 5 * 60_000;
 const NOTICE_MS = 60 * 60_000;
 const LABEL_MS = 10 * 60_000;
@@ -55,6 +55,7 @@ export interface MachineView {
   deviceLabel?: string;
   mainWindow: MainWindow;
   plainHttp: boolean;
+  reach: 'direct' | 'relayOnly' | 'offline';
 }
 export interface AppConnectionView { key: string; name: string; added: boolean }
 export interface State {
@@ -389,11 +390,16 @@ export const createControl = (deps: ControlDeps) => {
     return {
       machines: current.machines.map((item): MachineView => {
         const read = reads.get(item.id);
+        const connection = item.source === 'app' ? connections.find((entry) => entry.key === item.appKey) : undefined;
+        const online = read?.reachable === true;
+        const relayOnly = !online && connection?.relay === true && (connection.relayOnly === true || read?.failure?.code === 'unreachable');
+        const error = relayOnly ? RELAY_ONLY(item.name) : read?.failure?.error;
         return {
           id: item.id,
           name: item.name,
-          online: read?.reachable === true,
-          ...(read?.failure ? { error: read.failure.error } : {}),
+          online,
+          reach: online ? 'direct' : relayOnly ? 'relayOnly' : 'offline',
+          ...(error ? { error } : {}),
           isParent: item.id === current.parentId,
           ...(read?.values !== undefined ? { lastReadAt: read.at } : {}),
           source: item.source,

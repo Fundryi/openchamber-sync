@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { machineText } from './names.ts';
 
-export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string; relayOnly?: true }
+export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string; relayOnly?: true; relay?: true }
 
 export const LOCAL_KEY = 'local';
 export const LOCAL_NAME = 'This PC';
@@ -10,6 +10,9 @@ export const SETTINGS_FILE = 'settings.json';
 const MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 const MAX_HOSTS = 100;
 const KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const LOOPBACK = /^(localhost|.*\.localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0)$/i;
+
+const isLoopback = (url: string): boolean => LOOPBACK.test(new URL(url).hostname);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
@@ -42,14 +45,14 @@ export const parseAppConnections = (root: unknown): AppConnection[] => {
     if (!isRecord(host)) continue;
     const key = text(host.id);
     const token = text(host.clientToken);
-    const url = directUrl(host.apiUrl) ?? directUrl(host.url);
+    const url = [directUrl(host.apiUrl), directUrl(host.url)].find((candidate) => candidate !== undefined && !isLoopback(candidate));
     const serverId = isRecord(host.relay) ? text(host.relay.serverId) : '';
     if (!KEY.test(key) || key === LOCAL_KEY || !token || (!url && !serverId) || connections.some((known) => known.key === key)) continue;
     if (!url) {
-      connections.push({ key, name: nameFor(host.label, undefined), url: '', token, serverId, relayOnly: true });
+      connections.push({ key, name: nameFor(host.label, undefined), url: '', token, serverId, relayOnly: true, relay: true });
       continue;
     }
-    connections.push({ key, name: nameFor(host.label, url), url, token, ...(serverId ? { serverId } : {}) });
+    connections.push({ key, name: nameFor(host.label, url), url, token, ...(serverId ? { serverId, relay: true as const } : {}) });
   }
   return connections;
 };

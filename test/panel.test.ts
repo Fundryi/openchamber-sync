@@ -5,7 +5,7 @@ import type { Request } from '../src/panel/client.ts';
 import { applyNotices, applyTo, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
 import { draft, leaveAdd, takeLink } from '../src/panel/draft.ts';
 import { chooseFocus } from '../src/panel/focus.ts';
-import { connectionLine, FROM_REMOTE_LINE, machineProblem, PLAIN_HTTP_NOTE, STOP_CONFIRM, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
+import { connectionLine, FROM_REMOTE_LINE, machineProblem, statusWord, PLAIN_HTTP_NOTE, STOP_CONFIRM, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
 import type { ApplyItem, Difference, Row, State } from '../src/panel/types.ts';
 
 const hash = (letter: string): string => letter.repeat(64);
@@ -357,5 +357,14 @@ test('machines come from Remote Instances: the client reads hidden machines and 
   const incomplete = createClient(async () => ({ status: 200, body: JSON.stringify({ ok: false, code: 'badLink', text: 'This link is incomplete. On that machine, press Copy again and paste the whole link.' }) }));
   const answer = await incomplete.add('openchamber://connect?v=2&p=e30', 'Mac');
   assert.ok(!answer.ok && answer.message === 'This link is incomplete. On that machine, press Copy again and paste the whole link.');
+});
+
+test('a relay-only machine reads Relay only, never Offline, and keeps its explanation', async () => {
+  assert.deepEqual([statusWord({ online: true }), statusWord({ online: false, reach: 'relayOnly' }), statusWord({ online: false, reach: 'offline' }), statusWord({ online: false })], ['Online', 'Relay only', 'Offline', 'Offline']);
+  const text = "Your desktop app reaches Mac through OpenChamber's relay, not over your local network. Settings Sync needs the local network. On Mac, open Settings → Remote Instances → Add a device, choose the local network option, and paste that link into Settings → Remote Instances here.";
+  assert.equal(machineProblem({ name: 'Mac', error: text }), text);
+  const state = { ...fake(), machines: [{ id: 'm', name: 'Mac', online: false, isParent: false, source: 'app', thisMachine: false, copy: 'ready', reach: 'relayOnly', error: text }] };
+  const read = await createClient(async () => ({ status: 200, body: JSON.stringify(state) })).state();
+  assert.ok(read.ok && read.value.machines[0]!.reach === 'relayOnly');
 });
 

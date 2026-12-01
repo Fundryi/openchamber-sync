@@ -3,7 +3,7 @@ import { add, box, h, note, sectionTitle } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { columns } from './model.ts';
 import type { App, Machine, State } from './types.ts';
-import { FROM_REMOTE_LINE, INSTALL_CONFIRM, machineProblem } from './words.ts';
+import { FROM_REMOTE_LINE, INSTALL_CONFIRM, machineProblem, statusWord } from './words.ts';
 
 const ui: { confirming?: string } = {};
 
@@ -83,11 +83,12 @@ export const renderMachineList = (root: HTMLElement, scope: Scope, state: State,
     add(title, h('span', 'ss-mrow-name', machine.name)).title = machine.name;
     if (machine.id === state.parentId) scope.hold(mountBadge(title, { label: 'Parent', tone: 'primary' }));
     if (machine.source === 'link') box(main, 'ss-row-sub', 'Added with a device link');
-    const problem = machine.online ? machineProblem(machine) : undefined;
+    const problem = machine.online || machine.reach === 'relayOnly' ? machineProblem(machine) : undefined;
     if (problem) box(main, 'ss-row-sub ss-mrow-problem', problem);
     const status = box(item, 'ss-status ss-mrow-status');
     add(status, h('span', 'ss-dot')).dataset.on = String(machine.online);
-    add(status, h('span', undefined, machine.online ? 'Online' : 'Offline'));
+    add(status, h('span', undefined, statusWord(machine)));
+    if (machine.reach === 'relayOnly') status.dataset.reach = 'relayOnly';
     if (!machine.online) status.title = machineProblem(machine) ?? '';
     const action = box(item, 'ss-mrow-action');
     scope.hold(mountButton(action, { label: 'Settings', variant: 'outline', size: 'sm', onClick: () => app.go({ kind: 'machine', id: machine.id }) }));

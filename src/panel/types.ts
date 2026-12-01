@@ -6,7 +6,7 @@ export type MainWindow = 'desktop' | 'web';
 export type DiffState = 'differs' | 'keepDifferent' | 'notFollowed' | 'blocked' | 'didNotStick';
 export type ApplyOutcome = 'applied' | 'stale' | 'blocked' | 'failed' | 'offline';
 
-export interface Machine { id: string; name: string; online: boolean; error?: string; isParent: boolean; lastReadAt?: number; source: 'app' | 'link'; thisMachine: boolean; copy: Copy; copyVersion?: string; managedBy?: string; deviceLabel?: string; mainWindow?: MainWindow; plainHttp?: boolean }
+export interface Machine { id: string; name: string; online: boolean; error?: string; isParent: boolean; lastReadAt?: number; source: 'app' | 'link'; thisMachine: boolean; copy: Copy; copyVersion?: string; managedBy?: string; deviceLabel?: string; mainWindow?: MainWindow; plainHttp?: boolean; reach?: 'direct' | 'relayOnly' | 'offline' }
 export interface Received { at: number; rowId: string; from: string }
 export type Signal = 'seen' | 'notSeen' | 'unknown';
 export type Copy = 'ready' | 'missing' | 'outdated' | 'managedElsewhere' | 'unknown';

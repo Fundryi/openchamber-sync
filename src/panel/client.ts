@@ -93,7 +93,7 @@ export const stateOf = (answer: unknown): State | undefined => {
   const counts = isRecord(raw.counts) ? raw.counts : {};
   return readyOnly({
     ...(raw as unknown as State),
-    machines: (raw.machines as State['machines']).map((machine) => ({ ...machine, source: machine.source === 'app' ? 'app' : 'link', thisMachine: machine.thisMachine === true, copy: COPIES.includes(machine.copy) ? machine.copy : 'unknown', mainWindow: machine.mainWindow === 'desktop' ? 'desktop' : 'web' })),
+    machines: (raw.machines as State['machines']).map((machine) => ({ ...machine, source: machine.source === 'app' ? 'app' : 'link', thisMachine: machine.thisMachine === true, copy: COPIES.includes(machine.copy) ? machine.copy : 'unknown', mainWindow: machine.mainWindow === 'desktop' ? 'desktop' : 'web', reach: machine.online === true ? 'direct' : machine.reach === 'relayOnly' ? 'relayOnly' : 'offline' })),
     appConnections: Array.isArray(raw.appConnections) ? raw.appConnections as State['appConnections'] : [],
     hiddenConnections: Array.isArray(raw.hiddenConnections) ? (raw.hiddenConnections as State['hiddenConnections']).filter((entry) => isRecord(entry) && typeof entry.key === 'string' && typeof entry.name === 'string') : [],
     managedBy: textOf(raw.managedBy),
