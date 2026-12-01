@@ -1,0 +1,59 @@
+{
+  "name": "openchamber-sync",
+  "version": "0.5.0",
+  "description": "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fundryi/openchamber-sync.git"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.1"
+    },
+    "contributes": {
+      "panel": {
+        "id": "openchamber-sync",
+        "name": "Settings Sync",
+        "icon": "icon.svg",
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "page": {
+        "entry": "panel/index.html",
+        "title": "Settings Sync"
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 5000
+        },
+        "title": "Settings Sync"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true
+      }
+    }
+  },
+  "scripts": {
+    "build:service": "bun run scripts/build.ts service",
+    "build:panel": "bun run scripts/build.ts panel",
+    "build": "bun run scripts/build.ts service panel",
+    "test": "node scripts/run-tests.ts",
+    "typecheck": "tsc --noEmit",
+    "check:catalog": "node scripts/check-catalog.ts",
+    "themes": "node scripts/gen-themes.ts"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "^2.8.1",
+    "@openchamber/web": "canary",
+    "@types/node": "^26.6.11",
+    "playwright": "^1.65.1",
+    "typescript": "^7.0.2"
+  }
+}

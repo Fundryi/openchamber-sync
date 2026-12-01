@@ -1,0 +1,211 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import type { UnitValue } from '../shared/types.ts';
+import { validateUnit } from '../shared/validate.ts';
+import { ROW_DEFS, SLOT_BY_ID } from './differences.ts';
+import type { Values } from './differences.ts';
+import { machineText } from './names.ts';
+import { LockError, PrefsMalformed, PrefsMissing, PrefsUnsupported, projectUnit, readPreferences, writeRows } from './prefs-file.ts';
+import type { PrefsDoc, RowWrite } from './prefs-file.ts';
+
+export const PEER_PATHS = { hello: '/peer/hello', claim: '/peer/claim', read: '/peer/read', write: '/peer/write', release: '/peer/release' } as const;
+export const PEER_MAX_ITEMS = 200;
+export const CLAIM_FILE = 'claim.json';
+export const RECEIVED_FILE = 'received.json';
+export const RECEIVED_KEPT = 50;
+export const NOT_MANAGED = 'Settings Sync on this machine is not managed from there.';
+
+export type PeerWriteResult = 'applied' | 'stale' | 'invalid';
+export interface PeerItem { rowId: string; value: UnitValue; expectHash: string }
+export interface Hello { version: string; instance: string; managedBy?: { name: string; id: string } }
+export type Refusal = { ok: false; code: 'notManaged' | 'managedElsewhere' | 'invalid' | 'notReady' | 'busy' | 'failed'; text: string; managedBy?: { name: string; id: string } };
+export type ReadAnswer = { ok: true; rows: Values } | Refusal;
+export type WriteAnswer = { ok: true; results: { rowId: string; result: PeerWriteResult }[] } | Refusal;
+interface ClaimRecord { controlId: string; controlName: string; keyHash: string }
+export interface Received { at: number; rowId: string; from: string }
+
+const HEX16 = /^[0-9a-f]{16}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const INVALID: Refusal = { ok: false, code: 'invalid', text: 'The request is malformed.' };
+const NOT_READY: Refusal = { ok: false, code: 'notReady', text: 'The settings file on that machine cannot be read by Settings Sync.' };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const keyHash = (key: string): string => createHash('sha256').update(key).digest('hex');
+const sameHash = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+export const newClaimKey = (): string => randomBytes(32).toString('hex');
+
+export const projectRows = (doc: PrefsDoc): Values => Object.fromEntries(ROW_DEFS.map((row) => [row.id, projectUnit(doc, row.id)]));
+
+const emptyDoc = (): PrefsDoc => ({ version: 1, fields: {} });
+
+export const createPeer = (options: { instanceDir: string; dataDir: string; version: string; instanceId: () => string; write?: typeof writeRows; now?: () => number; log: (message: string) => void }) => {
+  const write = options.write ?? writeRows;
+  const now = options.now ?? Date.now;
+  const claimFile = path.join(options.dataDir, CLAIM_FILE);
+  const receivedFile = path.join(options.dataDir, RECEIVED_FILE);
+  let receivedQueue: Promise<unknown> = Promise.resolve();
+
+  const readReceived = async (): Promise<Received[]> => {
+    try {
+      const raw = JSON.parse(await fs.readFile(receivedFile, 'utf8')) as unknown;
+      if (!Array.isArray(raw)) return [];
+      return raw.flatMap((entry): Received[] => {
+        if (!isRecord(entry) || typeof entry.at !== 'number' || !Number.isSafeInteger(entry.at) || typeof entry.rowId !== 'string' || !SLOT_BY_ID.has(entry.rowId)) return [];
+        return [{ at: entry.at, rowId: entry.rowId, from: machineText(entry.from, false) ?? 'another machine' }];
+      }).slice(-RECEIVED_KEPT);
+    } catch {
+      return [];
+    }
+  };
+
+  const writeJson = async (file: string, value: unknown): Promise<void> => {
+    await fs.mkdir(options.dataDir, { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(tmp, file);
+    } catch (error) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
+  };
+
+  const noteReceived = (rowIds: readonly string[], from: string): Promise<void> => {
+    const run = receivedQueue.then(async () => {
+      const at = now();
+      const list = [...(await readReceived()), ...rowIds.map((rowId) => ({ at, rowId, from }))].slice(-RECEIVED_KEPT);
+      await writeJson(receivedFile, list);
+    });
+    receivedQueue = run.catch(() => {});
+    return run.catch((error: unknown) => options.log(`saving the received list: ${error instanceof Error ? error.message : String(error)}`));
+  };
+
+  const readClaim = async (): Promise<ClaimRecord | undefined> => {
+    try {
+      const raw = JSON.parse(await fs.readFile(claimFile, 'utf8')) as unknown;
+      if (!isRecord(raw) || typeof raw.controlId !== 'string' || !HEX16.test(raw.controlId) || typeof raw.keyHash !== 'string' || !HEX64.test(raw.keyHash)) return undefined;
+      const name = machineText(raw.controlName, false) ?? 'another machine';
+      return { controlId: raw.controlId, controlName: name, keyHash: raw.keyHash };
+    } catch {
+      return undefined;
+    }
+  };
+
+  const saveClaim = async (record: ClaimRecord | undefined): Promise<void> => {
+    if (record === undefined) {
+      await fs.rm(claimFile, { force: true });
+      return;
+    }
+    await writeJson(claimFile, record);
+  };
+
+  const authorizedClaim = async (body: unknown): Promise<ClaimRecord | undefined> => {
+    if (!isRecord(body) || typeof body.key !== 'string' || !HEX64.test(body.key)) return undefined;
+    const claim = await readClaim();
+    return claim !== undefined && sameHash(claim.keyHash, keyHash(body.key)) ? claim : undefined;
+  };
+  const authorized = async (body: unknown): Promise<boolean> => (await authorizedClaim(body)) !== undefined;
+
+  const readLocal = async (): Promise<ReadAnswer> => {
+    try {
+      return { ok: true, rows: projectRows(await readPreferences(options.instanceDir)) };
+    } catch (error) {
+      if (error instanceof PrefsMissing) return { ok: true, rows: projectRows(emptyDoc()) };
+      if (error instanceof PrefsMalformed || error instanceof PrefsUnsupported) return NOT_READY;
+      options.log(`reading own settings: ${error instanceof Error ? error.message : String(error)}`);
+      return NOT_READY;
+    }
+  };
+
+  const parseItems = (items: unknown): PeerItem[] | undefined => {
+    if (!Array.isArray(items) || items.length === 0 || items.length > PEER_MAX_ITEMS) return undefined;
+    const seen = new Set<string>();
+    const parsed: PeerItem[] = [];
+    for (const item of items) {
+      if (!isRecord(item) || typeof item.rowId !== 'string' || !SLOT_BY_ID.has(item.rowId) || seen.has(item.rowId)) return undefined;
+      if (!isRecord(item.value) || typeof item.expectHash !== 'string' || !HEX64.test(item.expectHash)) return undefined;
+      seen.add(item.rowId);
+      parsed.push({ rowId: item.rowId, value: item.value as UnitValue, expectHash: item.expectHash });
+    }
+    return parsed;
+  };
+
+  const writeLocal = async (items: readonly PeerItem[]): Promise<WriteAnswer> => {
+    const results = new Map<string, PeerWriteResult>();
+    const writes: RowWrite[] = [];
+    for (const item of items) {
+      if (Object.keys(item.value).length === 0 || !validateUnit(item.rowId, item.value).ok) results.set(item.rowId, 'invalid');
+      else writes.push({ unit: item.rowId, expectHash: item.expectHash, value: item.value });
+    }
+    if (writes.length > 0) {
+      try {
+        const outcome = await write(options.instanceDir, writes);
+        for (const unit of outcome.written) results.set(unit, 'applied');
+        for (const unit of outcome.stale) results.set(unit, 'stale');
+        for (const { unit } of outcome.rejected) results.set(unit, 'invalid');
+      } catch (error) {
+        if (error instanceof PrefsMissing) return { ok: false, code: 'notReady', text: 'OpenChamber on that machine has not saved its settings file yet. Change any setting there once, then try again.' };
+        if (error instanceof PrefsMalformed || error instanceof PrefsUnsupported) return NOT_READY;
+        if (error instanceof LockError) return { ok: false, code: 'busy', text: 'The settings file on that machine is busy. Try again.' };
+        options.log(`writing own settings: ${error instanceof Error ? error.message : String(error)}`);
+        return { ok: false, code: 'failed', text: 'Settings Sync on that machine could not save the settings.' };
+      }
+    }
+    return { ok: true, results: items.map((item) => ({ rowId: item.rowId, result: results.get(item.rowId) ?? 'invalid' })) };
+  };
+
+  const managedBy = async (): Promise<{ name: string; id: string } | undefined> => {
+    const claim = await readClaim();
+    return claim === undefined ? undefined : { name: claim.controlName, id: claim.controlId };
+  };
+
+  return {
+    readLocal,
+    writeLocal,
+    managedBy,
+    async hello(): Promise<Hello> {
+      const owner = await managedBy();
+      return { version: options.version, instance: options.instanceId(), ...(owner ? { managedBy: owner } : {}) };
+    },
+    async claim(body: unknown): Promise<{ ok: true } | Refusal> {
+      if (!isRecord(body) || typeof body.controlId !== 'string' || !HEX16.test(body.controlId) || typeof body.key !== 'string' || !HEX64.test(body.key)) return INVALID;
+      if (body.currentKey !== undefined && (typeof body.currentKey !== 'string' || !HEX64.test(body.currentKey))) return INVALID;
+      const name = machineText(body.controlName, false);
+      if (name === undefined) return INVALID;
+      const claim = await readClaim();
+      const allowed = claim === undefined
+        || (typeof body.currentKey === 'string' && sameHash(claim.keyHash, keyHash(body.currentKey)))
+        || (claim.controlId === body.controlId && sameHash(claim.keyHash, keyHash(body.key)));
+      if (!allowed) return { ok: false, code: 'managedElsewhere', text: `That machine is managed from ${claim.controlName}.`, managedBy: { name: claim.controlName, id: claim.controlId } };
+      await saveClaim({ controlId: body.controlId, controlName: name, keyHash: keyHash(body.key) });
+      return { ok: true };
+    },
+    async read(body: unknown): Promise<ReadAnswer> {
+      if (!(await authorized(body))) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      return readLocal();
+    },
+    async write(body: unknown): Promise<WriteAnswer> {
+      const claim = await authorizedClaim(body);
+      if (!claim) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      const items = isRecord(body) ? parseItems(body.items) : undefined;
+      if (items === undefined) return INVALID;
+      const answer = await writeLocal(items);
+      const applied = answer.ok ? answer.results.filter((entry) => entry.result === 'applied').map((entry) => entry.rowId) : [];
+      if (applied.length > 0) await noteReceived(applied, claim.controlName);
+      return answer;
+    },
+    received: readReceived,
+    async release(body: unknown): Promise<{ ok: true } | Refusal> {
+      if (!(await authorized(body))) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      await saveClaim(undefined);
+      return { ok: true };
+    },
+    async reset(): Promise<void> {
+      await saveClaim(undefined);
+    },
+  };
+};
+
+export type Peer = ReturnType<typeof createPeer>;
