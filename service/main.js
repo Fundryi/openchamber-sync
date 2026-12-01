@@ -1,8 +1,8 @@
 // src/service/main.ts
 import { randomBytes as randomBytes3 } from "node:crypto";
 import http from "node:http";
-import os2 from "node:os";
-import path7 from "node:path";
+import os3 from "node:os";
+import path8 from "node:path";
 import { fileURLToPath } from "node:url";
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -2255,6 +2255,101 @@ var createRelays = (options) => {
   };
 };
 
+// src/shared/coding-tools.ts
+var TOOL_LABELS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+var INSTRUCTION_FILES = { claude: "~/.claude/CLAUDE.md", codex: "~/.codex/AGENTS.md", opencode: "~/.config/opencode/AGENTS.md" };
+var TOOL_SETTINGS = {
+  claude: [
+    { key: "model", label: "Model" },
+    { key: "effortLevel", label: "Effort level" },
+    { key: "alwaysThinkingEnabled", label: "Always think" },
+    { key: "fastMode", label: "Fast mode" },
+    { key: "outputStyle", label: "Output style" },
+    { key: "language", label: "Language" },
+    { key: "theme", label: "Theme" },
+    { key: "editorMode", label: "Editor mode" },
+    { key: "viewMode", label: "View mode" },
+    { key: "verbose", label: "Verbose output" },
+    { key: "spinnerTipsEnabled", label: "Spinner tips" },
+    { key: "showTurnDuration", label: "Show turn duration" },
+    { key: "prefersReducedMotion", label: "Reduced motion" },
+    { key: "syntaxHighlightingDisabled", label: "Syntax highlighting off" },
+    { key: "terminalProgressBarEnabled", label: "Terminal progress bar" },
+    { key: "autoCompactEnabled", label: "Auto compact" },
+    { key: "respectGitignore", label: "Respect .gitignore" },
+    { key: "includeCoAuthoredBy", label: "Co-authored-by line" },
+    { key: "includeGitInstructions", label: "Git instructions" },
+    { key: "cleanupPeriodDays", label: "Keep sessions (days)" },
+    { key: "autoUpdatesChannel", label: "Update channel" },
+    { key: "permissions.defaultMode", label: "Default permission mode" }
+  ],
+  codex: [
+    { key: "model", label: "Model" },
+    { key: "model_reasoning_effort", label: "Reasoning effort" },
+    { key: "model_reasoning_summary", label: "Reasoning summary" },
+    { key: "model_verbosity", label: "Verbosity" },
+    { key: "plan_mode_reasoning_effort", label: "Plan mode reasoning effort" },
+    { key: "review_model", label: "Review model" },
+    { key: "personality", label: "Personality" },
+    { key: "service_tier", label: "Service tier" },
+    { key: "approval_policy", label: "Approval policy" },
+    { key: "sandbox_mode", label: "Sandbox mode" },
+    { key: "web_search", label: "Web search" },
+    { key: "file_opener", label: "File opener" },
+    { key: "hide_agent_reasoning", label: "Hide reasoning" },
+    { key: "show_raw_agent_reasoning", label: "Show raw reasoning" },
+    { key: "check_for_update_on_startup", label: "Check for updates" },
+    { key: "project_doc_max_bytes", label: "Instruction file size limit" },
+    { key: "tui.theme", label: "Theme" },
+    { key: "tui.animations", label: "Animations" },
+    { key: "tui.alternate_screen", label: "Alternate screen" },
+    { key: "tui.show_tooltips", label: "Tooltips" },
+    { key: "tui.vim_mode_default", label: "Vim mode" }
+  ],
+  opencode: [
+    { key: "model", label: "Model" },
+    { key: "default_agent", label: "Default agent" },
+    { key: "compaction.auto", label: "Auto compaction" },
+    { key: "compaction.prune", label: "Prune old tool output" },
+    { key: "cli.theme", label: "Theme" }
+  ]
+};
+var TOOL_SETTING_SOURCES = {
+  claude: Object.fromEntries(TOOL_SETTINGS.claude.map(({ key }) => [key, `https://code.claude.com/docs/en/settings-reference#${key.toLowerCase().replace(".", "-")}`])),
+  codex: Object.fromEntries(TOOL_SETTINGS.codex.map(({ key }) => [key, "https://developers.openai.com/codex/config-reference"])),
+  opencode: {
+    model: "https://opencode.ai/docs/config/",
+    default_agent: "https://opencode.ai/docs/config/",
+    "compaction.auto": "https://opencode.ai/docs/config/",
+    "compaction.prune": "https://opencode.ai/docs/config/",
+    "cli.theme": "https://opencode.ai/docs/cli/config/"
+  }
+};
+var CAPABILITY_WORDS = {
+  prompt: "write into the prompt",
+  sessions: "read sessions",
+  files: "read project files",
+  model: "use the selected model",
+  shells: "run shell commands",
+  microphone: "use the microphone",
+  conversation: "start conversations",
+  service: "run its own local service with your user rights",
+  network: "reach its service on the internet",
+  filesystem: "use folders you choose",
+  origins: "open listed websites",
+  transcript: "read conversation text",
+  sessionControl: "start and steer sessions",
+  sessionAnswers: "answer permission questions in sessions",
+  instructions: "add instructions to sessions",
+  skills: "add skills",
+  opencodePlugin: "add an OpenCode plugin",
+  opencode: "use OpenCode directly",
+  links: "add links",
+  wake: "wake sessions",
+  marks: "mark sessions"
+};
+var capabilityWords = (ids) => ids.map((id) => CAPABILITY_WORDS[id] ?? id);
+
 // src/service/peer.ts
 import { createHash as createHash5, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
 import { promises as fs3 } from "node:fs";
@@ -2622,7 +2717,9 @@ var writeRows = async (dataDir, writes, waitMs = LOCK_WAIT_MS) => {
 };
 
 // src/service/peer.ts
-var PEER_PATHS = { hello: "/peer/hello", claim: "/peer/claim", read: "/peer/read", write: "/peer/write", release: "/peer/release" };
+var PEER_PATHS = { hello: "/peer/hello", claim: "/peer/claim", read: "/peer/read", write: "/peer/write", release: "/peer/release", tab: "/peer/tab", file: "/peer/file", pack: "/peer/pack" };
+var PEER_TABS = ["extensions", "accounts", "harness"];
+var TOOLS = ["claude", "codex", "opencode"];
 var PEER_MAX_ITEMS = 200;
 var CLAIM_FILE = "claim.json";
 var RECEIVED_FILE = "received.json";
@@ -2638,6 +2735,13 @@ var sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a)
 var newClaimKey = () => randomBytes2(32).toString("hex");
 var projectRows = (doc) => Object.fromEntries(ROW_DEFS.map((row) => [row.id, projectUnit(doc, row.id)]));
 var emptyDoc = () => ({ version: 1, fields: {} });
+var accessOf = (body) => {
+  if (typeof body.bearer !== "string" || body.bearer.length === 0 || body.bearer.length > 4096)
+    return;
+  if (body.serverId !== undefined && (typeof body.serverId !== "string" || body.serverId.length > 200))
+    return;
+  return { bearer: body.bearer, ...typeof body.serverId === "string" ? { serverId: body.serverId } : {} };
+};
 var createPeer = (options) => {
   const write = options.write ?? writeRows;
   const now = options.now ?? Date.now;
@@ -2806,6 +2910,34 @@ var createPeer = (options) => {
         await noteReceived(applied, claim.controlName);
       return answer;
     },
+    async tab(body) {
+      if (!await authorized(body) || !isRecord5(body))
+        return { ok: false, code: "notManaged", text: NOT_MANAGED };
+      const inventory = options.inventory;
+      if (!inventory || typeof body.tab !== "string" || !PEER_TABS.includes(body.tab))
+        return INVALID;
+      if (body.tab === "harness")
+        return inventory.harness();
+      const access = accessOf(body);
+      if (!access)
+        return INVALID;
+      return body.tab === "extensions" ? inventory.extensions(access) : inventory.accounts(access);
+    },
+    async file(body) {
+      if (!await authorized(body) || !isRecord5(body))
+        return { ok: false, code: "notManaged", text: NOT_MANAGED };
+      if (!options.inventory || typeof body.file !== "string" || !TOOLS.includes(body.file))
+        return INVALID;
+      return options.inventory.file(body.file);
+    },
+    async pack(body) {
+      if (!await authorized(body) || !isRecord5(body))
+        return { ok: false, code: "notManaged", text: NOT_MANAGED };
+      const access = accessOf(body);
+      if (!options.inventory || !access || typeof body.id !== "string" || !/^[\w.@-]{1,120}$/.test(body.id))
+        return INVALID;
+      return options.inventory.pack(access, body.id);
+    },
     received: readReceived,
     async release(body) {
       if (!await authorized(body))
@@ -2819,6 +2951,520 @@ var createPeer = (options) => {
   };
 };
 
+// src/service/tabs.ts
+var SELF_ID = "openchamber-sync";
+var TAB_WAIT_MS = 1e4;
+var PEER_TAB_MS = 12000;
+var INSTALL_MS = 1e5;
+var DIFF_LINES = 4000;
+var DIFF_CELLS = 4000000;
+var MODEL_LIST = 200;
+var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var messageOf3 = (error) => error instanceof Error ? error.message : String(error);
+var SECTION_LABELS = {
+  codeHosts: "Code hosts and accounts",
+  gitIdentities: "Git identities",
+  trackers: "Issue trackers",
+  providers: "OpenCode providers",
+  agents: "Agents",
+  mcp: "MCP servers"
+};
+var TOOL_SECTION_LABELS = { settings: "Settings", plugins: "Plugins and marketplaces", mcp: "MCP servers", instructions: "Instruction files" };
+var ACCOUNT_ORDER = ["codeHosts", "gitIdentities", "trackers", "providers", "agents", "mcp"];
+var TOOL_ORDER = ["claude", "codex", "opencode"];
+var TOOL_SECTION_ORDER = ["settings", "plugins", "mcp", "instructions"];
+var compareVersions = (a, b) => {
+  const parts = (value) => value.split(/[.+-]/).map((part) => /^\d+$/.test(part) ? Number(part) : part);
+  const left = parts(a);
+  const right = parts(b);
+  for (let index = 0;index < Math.max(left.length, right.length); index += 1) {
+    const x = left[index];
+    const y = right[index];
+    if (x === y)
+      continue;
+    if (x === undefined)
+      return -1;
+    if (y === undefined)
+      return 1;
+    if (typeof x === "number" && typeof y === "number")
+      return x < y ? -1 : 1;
+    return String(x) < String(y) ? -1 : 1;
+  }
+  return 0;
+};
+var isSummaryRow = (value) => isRecord6(value) && typeof value.key === "string" && typeof value.label === "string" && typeof value.text === "string" && typeof value.value === "string";
+var compareRows = (data, order, parentId, withModels = false) => {
+  const parentRows = parentId === undefined || data[parentId] === undefined ? undefined : new Map(data[parentId].map((entry) => [entry.key, entry]));
+  const keys = new Map;
+  for (const id of [...parentId ? [parentId] : [], ...order])
+    for (const entry of data[id] ?? [])
+      if (!keys.has(entry.key))
+        keys.set(entry.key, entry.label);
+  return [...keys].map(([key, label]) => {
+    const perMachine = {};
+    for (const id of order) {
+      const rows = data[id];
+      if (rows === undefined) {
+        perMachine[id] = null;
+        continue;
+      }
+      const own = rows.find((entry) => entry.key === key);
+      const theirs = parentRows?.get(key);
+      let compare;
+      if (id === parentId)
+        compare = "parent";
+      else if (parentRows === undefined)
+        compare = "noParent";
+      else if (own && theirs)
+        compare = own.value === theirs.value ? "same" : "different";
+      else if (own)
+        compare = "extra";
+      else
+        compare = theirs ? "missing" : "same";
+      if (!own) {
+        perMachine[id] = { present: false, compare };
+        continue;
+      }
+      const models = withModels && theirs && id !== parentId && own.models && theirs.models ? { missing: theirs.models.filter((model) => !own.models.includes(model)).slice(0, MODEL_LIST), extra: own.models.filter((model) => !theirs.models.includes(model)).slice(0, MODEL_LIST) } : undefined;
+      perMachine[id] = { present: true, text: own.text, compare, ...models && (models.missing.length > 0 || models.extra.length > 0) ? { models } : {} };
+    }
+    return { key, label, perMachine };
+  });
+};
+var lineDiff = (left, right) => {
+  let start = 0;
+  while (start < left.length && start < right.length && left[start] === right[start])
+    start += 1;
+  let endLeft = left.length;
+  let endRight = right.length;
+  while (endLeft > start && endRight > start && left[endLeft - 1] === right[endRight - 1]) {
+    endLeft -= 1;
+    endRight -= 1;
+  }
+  const a = left.slice(start, endLeft);
+  const b = right.slice(start, endRight);
+  const middle = [];
+  if (a.length * b.length <= DIFF_CELLS) {
+    const width = b.length + 1;
+    const table = new Uint32Array((a.length + 1) * width);
+    for (let i = a.length - 1;i >= 0; i -= 1) {
+      for (let j = b.length - 1;j >= 0; j -= 1) {
+        table[i * width + j] = a[i] === b[j] ? table[(i + 1) * width + j + 1] + 1 : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        middle.push({ kind: "same", text: a[i] });
+        i += 1;
+        j += 1;
+      } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
+        middle.push({ kind: "removed", text: a[i] });
+        i += 1;
+      } else {
+        middle.push({ kind: "added", text: b[j] });
+        j += 1;
+      }
+    }
+    for (;i < a.length; i += 1)
+      middle.push({ kind: "removed", text: a[i] });
+    for (;j < b.length; j += 1)
+      middle.push({ kind: "added", text: b[j] });
+  } else {
+    middle.push(...a.map((text) => ({ kind: "removed", text })), ...b.map((text) => ({ kind: "added", text })));
+  }
+  const lines = [
+    ...left.slice(0, start).map((text) => ({ kind: "same", text })),
+    ...middle,
+    ...left.slice(endLeft).map((text) => ({ kind: "same", text }))
+  ];
+  return { lines: lines.slice(0, DIFF_LINES), truncated: lines.length > DIFF_LINES };
+};
+var validExtensions = (body) => isRecord6(body) && body.ok === true && Array.isArray(body.extensions) ? body.extensions.filter((entry) => isRecord6(entry) && typeof entry.id === "string" && typeof entry.name === "string" && ["git", "zip", "folder"].includes(String(entry.source)) && Array.isArray(entry.requested) && Array.isArray(entry.granted)) : undefined;
+var validSections = (body) => isRecord6(body) && body.ok === true && Array.isArray(body.sections) ? body.sections.flatMap((section) => isRecord6(section) && ACCOUNT_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : []) : undefined;
+var validTools = (body) => isRecord6(body) && body.ok === true && Array.isArray(body.tools) ? body.tools.flatMap((tool) => isRecord6(tool) && TOOL_ORDER.includes(tool.id) && Array.isArray(tool.sections) ? [{
+  id: tool.id,
+  installed: tool.installed === true,
+  sections: tool.sections.flatMap((section) => isRecord6(section) && TOOL_SECTION_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : [])
+}] : []) : undefined;
+var validFile = (body) => isRecord6(body) && body.ok === true && (typeof body.text === "string" || body.text === null) ? { ok: true, text: body.text, tooLarge: body.tooLarge === true } : undefined;
+var approvedOf = (info) => info.requested.every((capability) => info.granted.includes(capability));
+var createTabs = (deps) => {
+  const waitMs = deps.waitMs ?? TAB_WAIT_MS;
+  const cache = { extensions: new Map, accounts: new Map, harness: new Map };
+  const failures = { extensions: new Map, accounts: new Map, harness: new Map };
+  const inflight = new Map;
+  const working = new Set;
+  const fetchSummary = async (tab, machine) => {
+    if (machine.local) {
+      const access = deps.localAccess();
+      if (tab !== "harness" && !access)
+        return "This machine's own OpenChamber connection is not known.";
+      const answer = tab === "harness" ? await deps.inventory.harness() : tab === "extensions" ? await deps.inventory.extensions(access) : await deps.inventory.accounts(access);
+      if (!answer.ok)
+        return answer.text;
+      return answer;
+    }
+    const answer = await deps.remote(machine.id, PEER_PATHS.tab, { tab }, PEER_TAB_MS);
+    if (!answer.ok)
+      return answer.text;
+    const extensions = tab === "extensions" ? validExtensions(answer.body) : undefined;
+    const sections = tab === "accounts" ? validSections(answer.body) : undefined;
+    const tools = tab === "harness" ? validTools(answer.body) : undefined;
+    if (extensions)
+      return { extensions };
+    if (sections)
+      return { sections };
+    if (tools)
+      return { tools };
+    return isRecord6(answer.body) && typeof answer.body.text === "string" ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
+  };
+  const load = (tab, machine) => {
+    const key = `${tab}|${machine.id}`;
+    const running = inflight.get(key);
+    if (running)
+      return running;
+    const run = fetchSummary(tab, machine).then((result) => {
+      if (typeof result === "string")
+        failures[tab].set(machine.id, result);
+      else {
+        cache[tab].set(machine.id, { at: deps.now(), data: result });
+        failures[tab].delete(machine.id);
+      }
+    }, (error) => {
+      deps.log(`reading the ${tab} of ${machine.id}: ${messageOf3(error)}`);
+      failures[tab].set(machine.id, `Settings Sync could not read ${machine.name}.`);
+    }).finally(() => inflight.delete(key));
+    inflight.set(key, run);
+    return run;
+  };
+  const gather = async (tab) => {
+    const machines = deps.machines();
+    const ready = machines.filter((machine) => machine.ready);
+    const loads = ready.map((machine) => load(tab, machine));
+    let timer;
+    await Promise.race([Promise.allSettled(loads), new Promise((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+      timer.unref?.();
+    })]);
+    clearTimeout(timer);
+    const views = {};
+    const data = {};
+    for (const machine of machines) {
+      const cached = machine.ready ? cache[tab].get(machine.id) : undefined;
+      data[machine.id] = cached?.data;
+      if (!machine.ready)
+        views[machine.id] = { state: "unavailable", text: machine.unavailable ?? `${machine.name} cannot be read right now.` };
+      else if (cached)
+        views[machine.id] = { state: "ready", at: cached.at };
+      else if (failures[tab].has(machine.id) && !inflight.has(`${tab}|${machine.id}`))
+        views[machine.id] = { state: "unavailable", text: failures[tab].get(machine.id) };
+      else
+        views[machine.id] = { state: "loading" };
+    }
+    return { machines, views, data };
+  };
+  const parentWithData = (data) => {
+    const parentId = deps.parentId();
+    return parentId !== undefined && data[parentId] !== undefined ? parentId : undefined;
+  };
+  const extensions = async () => {
+    const { machines, views, data } = await gather("extensions");
+    const lists = Object.fromEntries(machines.map((machine) => [machine.id, data[machine.id]?.extensions]));
+    const parentId = deps.parentId();
+    const parentList = parentId === undefined ? undefined : lists[parentId];
+    const names = new Map;
+    const order = parentId ? [parentId, ...machines.map((machine) => machine.id).filter((id) => id !== parentId)] : machines.map((machine) => machine.id);
+    for (const id of order)
+      for (const info of lists[id] ?? [])
+        if (!names.has(info.id))
+          names.set(info.id, info.name);
+    const nameOf = (id) => machines.find((machine) => machine.id === id)?.name ?? "that machine";
+    const rows = [...names].map(([id, name]) => {
+      const perMachine = {};
+      const actions = {};
+      const parentInfo = parentList?.find((info) => info.id === id);
+      const holders = order.flatMap((machineId) => {
+        const info = lists[machineId]?.find((entry) => entry.id === id);
+        return info ? [{ machineId, info }] : [];
+      });
+      const newest = holders.map((holder) => holder.info.version).filter((version) => version !== undefined).sort(compareVersions).at(-1);
+      for (const machine of machines) {
+        const list = lists[machine.id];
+        if (list === undefined) {
+          perMachine[machine.id] = null;
+          continue;
+        }
+        const info = list.find((entry) => entry.id === id);
+        if (!info) {
+          perMachine[machine.id] = { present: false };
+          if (id === SELF_ID)
+            continue;
+          const source = holders.find((holder) => holder.machineId === parentId && holder.info.source !== "folder") ?? holders.find((holder) => holder.info.source !== "folder") ?? holders[0];
+          if (!source)
+            continue;
+          if (source.info.source === "folder") {
+            actions[machine.id] = { kind: "refused", from: source.machineId, to: machine.id, text: `Installed from a folder on ${nameOf(source.machineId)}; copy it there by hand.` };
+            continue;
+          }
+          const approvals = approvedOf(source.info) ? capabilityWords(source.info.requested) : [];
+          actions[machine.id] = {
+            kind: "copy",
+            from: source.machineId,
+            to: machine.id,
+            approvals,
+            text: approvals.length > 0 ? `This installs ${source.info.name} on ${machine.name} and approves: ${approvals.join(", ")}.` : `This installs ${source.info.name} on ${machine.name}.`
+          };
+          continue;
+        }
+        let compare;
+        if (machine.id === parentId && parentList)
+          compare = "parent";
+        else if (!parentList)
+          compare = "noParent";
+        else if (!parentInfo)
+          compare = "different";
+        else if (info.version && parentInfo.version) {
+          const order = compareVersions(info.version, parentInfo.version);
+          compare = order === 0 ? "same" : order < 0 ? "older" : "newer";
+        } else
+          compare = info.version === parentInfo.version ? "same" : "different";
+        perMachine[machine.id] = { ...info, present: true, approved: approvedOf(info), compare };
+        if (id !== SELF_ID && info.source === "git" && info.version && newest && compareVersions(info.version, newest) < 0) {
+          actions[machine.id] = { kind: "update", to: machine.id, text: `This updates ${info.name} on ${machine.name} from its Git source. Its saved data stays.` };
+        }
+      }
+      return { id, name, self: id === SELF_ID, perMachine, actions };
+    });
+    return { ok: true, ...parentId ? { parentId } : {}, machines: views, extensions: rows };
+  };
+  const accounts = async () => {
+    const { machines, views, data } = await gather("accounts");
+    const order = machines.map((machine) => machine.id);
+    const parentId = parentWithData(data);
+    const sections = ACCOUNT_ORDER.map((id) => {
+      const rows = Object.fromEntries(order.map((machineId) => {
+        const summary = data[machineId];
+        return [machineId, summary?.sections.find((section) => section.id === id)?.rows];
+      }));
+      return { id, label: SECTION_LABELS[id], rows: compareRows(rows, order, deps.parentId() === parentId ? parentId : undefined, id === "providers") };
+    });
+    const chosen = deps.parentId();
+    return { ok: true, ...chosen ? { parentId: chosen } : {}, machines: views, sections };
+  };
+  const harness = async () => {
+    const { machines, views, data } = await gather("harness");
+    const order = machines.map((machine) => machine.id);
+    const parentId = parentWithData(data);
+    const tools = TOOL_ORDER.map((toolId) => {
+      const perMachine = {};
+      const toolOf = (machineId) => data[machineId]?.tools.find((tool) => tool.id === toolId);
+      for (const machineId of order) {
+        const summary = data[machineId];
+        perMachine[machineId] = summary === undefined ? null : { installed: toolOf(machineId)?.installed === true };
+      }
+      const sections = TOOL_SECTION_ORDER.map((sectionId) => {
+        const rows = Object.fromEntries(order.map((machineId) => [machineId, data[machineId] === undefined ? undefined : toolOf(machineId)?.sections.find((section) => section.id === sectionId)?.rows ?? []]));
+        const compared = compareRows(rows, order, parentId);
+        return { id: sectionId, label: TOOL_SECTION_LABELS[sectionId], rows: sectionId === "instructions" ? compared.map((entry) => ({ ...entry, file: toolId })) : compared };
+      });
+      return { id: toolId, label: TOOL_LABELS[toolId], perMachine, sections };
+    });
+    const chosen = deps.parentId();
+    return { ok: true, ...chosen ? { parentId: chosen } : {}, machines: views, tools };
+  };
+  const fileOf = async (machine, file) => {
+    let answer;
+    if (machine.local)
+      answer = await deps.inventory.file(file);
+    else {
+      const remote = await deps.remote(machine.id, PEER_PATHS.file, { file }, PEER_TAB_MS);
+      if (!remote.ok)
+        return remote.text;
+      answer = validFile(remote.body);
+    }
+    if (!answer || !answer.ok)
+      return `Settings Sync on ${machine.name} did not send the file.`;
+    return { machineId: machine.id, text: answer.text, tooLarge: answer.tooLarge };
+  };
+  const diff = async (machineId, file) => {
+    const machines = deps.machines();
+    const parentId = deps.parentId();
+    const parent = machines.find((machine) => machine.id === parentId);
+    const machine = machines.find((entry) => entry.id === machineId);
+    if (!parent)
+      return { ok: false, code: "noParent", text: "Choose a parent first." };
+    if (!machine)
+      return { ok: false, code: "invalid", text: "That machine is not in the list any more." };
+    for (const entry of [parent, machine])
+      if (!entry.ready)
+        return { ok: false, code: "unavailable", text: entry.unavailable ?? `${entry.name} cannot be read right now.` };
+    const [left, right] = await Promise.all([fileOf(parent, file), fileOf(machine, file)]);
+    if (typeof left === "string")
+      return { ok: false, code: "unavailable", text: left };
+    if (typeof right === "string")
+      return { ok: false, code: "unavailable", text: right };
+    if (left.tooLarge || right.tooLarge)
+      return { ok: false, code: "tooLarge", text: "The file is larger than 200 KB on one machine, too large to compare." };
+    const split = (side) => side.text === null || side.text === "" ? [] : side.text.split(`
+`);
+    const { lines, truncated } = lineDiff(split(left), split(right));
+    return { ok: true, file, parent: left, machine: right, lines, truncated };
+  };
+  const send = async (target, route, init) => {
+    try {
+      const response = await deps.fetch(`${target.url.replace(/\/+$/, "")}${route}`, {
+        ...init,
+        headers: { Accept: "application/json", Authorization: `Bearer ${target.bearer}`, ...init.headers },
+        redirect: "manual",
+        signal: AbortSignal.timeout(INSTALL_MS)
+      });
+      const raw = await response.text();
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = undefined;
+      }
+      return { status: response.status, body };
+    } catch (error) {
+      return { status: 0, error: messageOf3(error) };
+    }
+  };
+  const freshList = async (machine) => {
+    await load("extensions", machine);
+    const failure = failures.extensions.get(machine.id);
+    if (failure)
+      return failure;
+    return cache.extensions.get(machine.id)?.data?.extensions ?? `Settings Sync could not read the extensions of ${machine.name}.`;
+  };
+  const packOf = async (from, id) => {
+    if (from.local) {
+      const access = deps.localAccess();
+      return access ? deps.inventory.pack(access, id) : { ok: false, code: "unavailable", text: "This machine's own OpenChamber connection is not known." };
+    }
+    const answer = await deps.remote(from.id, PEER_PATHS.pack, { id }, 60000);
+    if (!answer.ok)
+      return { ok: false, code: "unavailable", text: answer.text };
+    const body = answer.body;
+    if (isRecord6(body) && body.ok === true && typeof body.zip === "string")
+      return { ok: true, zip: body.zip, bytes: Number(body.bytes) || 0 };
+    return { ok: false, code: isRecord6(body) && typeof body.code === "string" ? body.code : "failed", text: isRecord6(body) && typeof body.text === "string" ? body.text : `Settings Sync on ${from.name} could not pack the extension.` };
+  };
+  const refuse = (code, text) => ({ ok: false, code, text });
+  const copyInner = async (extensionId, fromId, toId) => {
+    const machines = deps.machines();
+    const from = machines.find((machine) => machine.id === fromId);
+    const to = machines.find((machine) => machine.id === toId);
+    if (!from || !to || from.id === to.id)
+      return refuse("invalid", "Pick two different machines from the list.");
+    if (extensionId === SELF_ID)
+      return refuse("invalid", "Settings Sync itself is installed with Install in the machine list.");
+    for (const machine of [from, to])
+      if (!machine.ready)
+        return refuse("unavailable", machine.unavailable ?? `${machine.name} cannot be read right now.`);
+    const [sourceList, targetList] = await Promise.all([freshList(from), freshList(to)]);
+    if (typeof sourceList === "string")
+      return refuse("unavailable", sourceList);
+    if (typeof targetList === "string")
+      return refuse("unavailable", targetList);
+    const source = sourceList.find((info) => info.id === extensionId);
+    if (!source)
+      return refuse("notFound", `That extension is not on ${from.name} any more.`);
+    const present = targetList.find((info) => info.id === extensionId);
+    if (present)
+      return refuse("exists", `${source.name} is already on ${to.name}. Settings Sync never replaces an extension, because that erases its saved data there.`);
+    if (source.source === "folder")
+      return refuse("folder", `Installed from a folder on ${from.name}; copy it there by hand.`);
+    const target = await deps.target(to.id);
+    if ("ok" in target)
+      return refuse("unavailable", target.error);
+    let installed;
+    if (source.source === "git") {
+      if (!source.gitUrl)
+        return refuse("installFailed", `${source.name} on ${from.name} does not come from a public https Git address, so Settings Sync does not copy it.`);
+      installed = await send(target, "/api/guests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: `${source.gitUrl}${source.ref ? `#${source.ref}` : ""}` }) });
+    } else {
+      const packed = await packOf(from, extensionId);
+      if (!packed.ok)
+        return refuse(packed.code === "tooLarge" ? "tooLarge" : "installFailed", packed.text);
+      installed = await send(target, "/api/guests/upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(Buffer.from(packed.zip, "base64")) });
+    }
+    const code = "error" in installed ? "unreachable" : isRecord6(installed.body) && typeof installed.body.error === "string" ? installed.body.error : `HTTP ${installed.status}`;
+    if (installed.status === 409 || code === "already-installed" || code === "id-taken")
+      return refuse("exists", `${source.name} is already on ${to.name}. Settings Sync never replaces an extension, because that erases its saved data there.`);
+    if (installed.status < 200 || installed.status >= 300) {
+      deps.log(`copying ${extensionId} to ${to.id} failed: ${code}`);
+      return refuse("installFailed", `${to.name} did not install ${source.name} (${code.slice(0, 40)}).`);
+    }
+    cache.extensions.delete(to.id);
+    const after = await freshList(to);
+    const copied = typeof after === "string" ? undefined : after.find((info) => info.id === extensionId);
+    const notes = [];
+    if (!source.enabled) {
+      const off = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/enabled`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: false }) });
+      notes.push(off.status >= 200 && off.status < 300 ? `it is off there, as on ${from.name}` : "turn it off there by hand");
+    }
+    let approved = false;
+    if (copied && approvedOf(source) && copied.requested.length > 0) {
+      if (copied.requested.every((capability) => source.granted.includes(capability))) {
+        const granted = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/capabilities`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ granted: copied.requested }) });
+        approved = granted.status >= 200 && granted.status < 300;
+        if (!approved)
+          notes.push(`approve it on ${to.name}`);
+      } else
+        notes.push(`it asks for more there than on ${from.name}; approve it on ${to.name}`);
+    }
+    cache.extensions.delete(to.id);
+    await load("extensions", to);
+    return { ok: true, text: `Installed ${source.name} on ${to.name}${approved ? " and approved it" : ""}${notes.length > 0 ? `; ${notes.join("; ")}` : ""}.` };
+  };
+  const guarded = async (key, work) => {
+    if (working.has(key))
+      return refuse("busy", "Settings Sync is still working on this extension. Try again in a moment.");
+    working.add(key);
+    try {
+      return await work();
+    } finally {
+      working.delete(key);
+    }
+  };
+  const copy = (extensionId, from, to) => guarded(`${extensionId}|${to}`, () => copyInner(extensionId, from, to));
+  const update = (extensionId, toId) => guarded(`${extensionId}|${toId}`, async () => {
+    const machines = deps.machines();
+    const to = machines.find((machine) => machine.id === toId);
+    if (!to)
+      return refuse("invalid", "That machine is not in the list any more.");
+    if (!to.ready)
+      return refuse("unavailable", to.unavailable ?? `${to.name} cannot be read right now.`);
+    const list = await freshList(to);
+    if (typeof list === "string")
+      return refuse("unavailable", list);
+    const info = list.find((entry) => entry.id === extensionId);
+    if (!info || info.source !== "git" || extensionId === SELF_ID)
+      return refuse("notOffered", `Update there is only offered for an extension installed from Git on ${to.name}.`);
+    const target = await deps.target(to.id);
+    if ("ok" in target)
+      return refuse("unavailable", target.error);
+    const answer = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/update`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    cache.extensions.delete(to.id);
+    if (answer.status < 200 || answer.status >= 300) {
+      const code = "error" in answer ? "unreachable" : isRecord6(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `HTTP ${answer.status}`;
+      return refuse("updateFailed", `${to.name} did not update ${info.name} (${code.slice(0, 40)}).`);
+    }
+    await load("extensions", to);
+    return { ok: true, text: `Updated ${info.name} on ${to.name}. Its saved data stays.` };
+  });
+  const forget = (id) => {
+    for (const tab of ["extensions", "accounts", "harness"]) {
+      cache[tab].delete(id);
+      failures[tab].delete(id);
+    }
+  };
+  return { extensions, accounts, harness, diff, copy, update, forget };
+};
+
 // src/service/reader.ts
 var CALL_TIMEOUT_MS2 = 1e4;
 var HEALTH_TIMEOUT_MS = 4000;
@@ -2829,7 +3475,7 @@ var MAX_BRIDGE_CHARS = 8 * 1024 * 1024;
 var BRIDGE_PATH = "/api/guests/openchamber-sync/service/request";
 var BRIDGE_BODY_MAX = 36000;
 var OTHER_MACHINE = "This address now answers as a different machine. Remove it and add it again.";
-var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var base = (target) => target.url.replace(/\/+$/, "");
 var signalOf = (ms, signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 var NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "EADDRNOTAVAIL"]);
@@ -2870,15 +3516,15 @@ var readIdentity = async (doFetch, target, signal, timeoutMs = HEALTH_TIMEOUT_MS
     return failed;
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  if (!isRecord6(body))
+  if (!isRecord7(body))
     return failed;
   const serverId = typeof body.serverId === "string" && body.serverId.trim() ? body.serverId.trim() : undefined;
   const runtime = typeof body.runtime === "string" && body.runtime.length <= 40 ? body.runtime : undefined;
   return { ok: true, ...serverId === undefined ? {} : { serverId }, ...runtime === undefined ? {} : { runtime } };
 };
 var bridgeProblem = (status, body) => {
-  const code = isRecord6(body) && typeof body.error === "string" ? body.error : "";
-  const message = isRecord6(body) && typeof body.message === "string" ? body.message : "";
+  const code = isRecord7(body) && typeof body.error === "string" ? body.error : "";
+  const message = isRecord7(body) && typeof body.message === "string" ? body.message : "";
   if (status === 401 || status === 403)
     return "unauthorized";
   if (status === 404 && code === "not-found")
@@ -2914,12 +3560,12 @@ var callBridge = async (doFetch, target, request, signal, timeoutMs = BRIDGE_TIM
   if (!response.ok) {
     const problem = bridgeProblem(response.status, wrapped);
     if (problem === "unreachable")
-      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord6(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
+      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord7(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
     if (problem === "unauthorized")
       return refused(target);
     return { ok: false, code: problem, error: PROBLEM_TEXT[problem](target.name) };
   }
-  if (!isRecord6(wrapped) || typeof wrapped.status !== "number")
+  if (!isRecord7(wrapped) || typeof wrapped.status !== "number")
     return { ok: false, code: "unavailable", error: PROBLEM_TEXT.unavailable(target.name) };
   let body;
   try {
@@ -2949,10 +3595,10 @@ var installPackage = async (doFetch, target, options) => {
     if (listed.status === 401 || listed.status === 403)
       return denied;
     const catalog = listed.ok ? await readJson(listed, MAX_BRIDGE_CHARS) : undefined;
-    if (!isRecord6(catalog) || !Array.isArray(catalog.guests))
+    if (!isRecord7(catalog) || !Array.isArray(catalog.guests))
       return { ok: false, code: "installFailed", error: `${target.name} did not list its extensions.` };
-    const present = catalog.guests.find((entry) => isRecord6(entry) && entry.id === EXTENSION_ID);
-    if (present !== undefined && !(isRecord6(present) && present.name === EXTENSION_NAME && isRecord6(present.service))) {
+    const present = catalog.guests.find((entry) => isRecord7(entry) && entry.id === EXTENSION_ID);
+    if (present !== undefined && !(isRecord7(present) && present.name === EXTENSION_NAME && isRecord7(present.service))) {
       return { ok: false, code: "otherExtension", error: `${target.name} has a different extension using Settings Sync's id. Remove it there first.` };
     }
     return { replace: present !== undefined };
@@ -2970,7 +3616,7 @@ var installPackage = async (doFetch, target, options) => {
     });
     if (cloned instanceof Response) {
       const answer = await readJson(cloned, MAX_HEALTH_CHARS);
-      const code = isRecord6(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
+      const code = isRecord7(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
       if (cloned.status === 401 || cloned.status === 403)
         return denied;
       if (cloned.ok)
@@ -3010,7 +3656,7 @@ var installPackage = async (doFetch, target, options) => {
     if (uploaded.status === 401 || uploaded.status === 403)
       return denied;
     if (!uploaded.ok)
-      return { ok: false, code: "uploadRefused", error: isRecord6(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
+      return { ok: false, code: "uploadRefused", error: isRecord7(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
     source = "zip";
   }
   const granted = await send("/api/guests/openchamber-sync/capabilities", {
@@ -3073,10 +3719,10 @@ var readDeviceLabel = async (doFetch, target, signal) => {
     return { ok: false };
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  const clients = isRecord6(body) && Array.isArray(body.clients) ? body.clients : undefined;
+  const clients = isRecord7(body) && Array.isArray(body.clients) ? body.clients : undefined;
   if (clients === undefined)
     return { ok: false };
-  const only = clients.length === 1 && isRecord6(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
+  const only = clients.length === 1 && isRecord7(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
   const label = only ? machineText(only, false) : undefined;
   return label === undefined ? { ok: true } : { ok: true, label };
 };
@@ -3456,8 +4102,8 @@ var BRIDGE_REQUEST_MAX = 78000;
 var SECRETS_REFUSED = "The saved access could not be read safely, so Settings Sync does not use it. Its folder must be readable by this user only.";
 var STATUS_MAX = 200;
 var clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
-var messageOf3 = (error) => error instanceof Error ? error.message : String(error);
-var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var messageOf4 = (error) => error instanceof Error ? error.message : String(error);
+var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var LOOPBACK2 = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 var isPlainHttp = (url) => {
   try {
@@ -3529,7 +4175,7 @@ var createControl = (deps) => {
       return secret;
     } catch (error) {
       secretsRefused = true;
-      deps.log(`reading saved access for ${label}: ${messageOf3(error)}`);
+      deps.log(`reading saved access for ${label}: ${messageOf4(error)}`);
       return { ok: false, code: "failed", error: SECRETS_REFUSED };
     }
   };
@@ -3738,7 +4384,7 @@ var createControl = (deps) => {
       await deps.needsConfiguration(message);
     } catch (error) {
       sentMessage = undefined;
-      deps.log(`setting the extension card message: ${messageOf3(error)}`);
+      deps.log(`setting the extension card message: ${messageOf4(error)}`);
     }
   };
   const compute = () => {
@@ -3794,7 +4440,7 @@ var createControl = (deps) => {
   };
   const state = async () => {
     const result = compute();
-    await persistFirstSeen(result.firstSeen).catch((error) => deps.log(`saving first-seen times: ${messageOf3(error)}`));
+    await persistFirstSeen(result.firstSeen).catch((error) => deps.log(`saving first-seen times: ${messageOf4(error)}`));
     const current = data();
     const owner = await deps.peer.managedBy().catch(() => {
       return;
@@ -3885,11 +4531,11 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { kind: "problem", answer };
     const body = answer.body;
-    if (answer.status !== 200 || !isRecord7(body) || typeof body.version !== "string" || typeof body.instance !== "string")
+    if (answer.status !== 200 || !isRecord8(body) || typeof body.version !== "string" || typeof body.instance !== "string")
       return { kind: "outdated" };
     if (body.instance === controlId())
       selfIds.add(target.id);
-    const owner = isRecord7(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
+    const owner = isRecord8(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
     return { kind: "hello", hello: { version: body.version, instance: body.instance, ...owner ? { managedBy: owner } : {} } };
   };
   const peerRead = async (id) => {
@@ -3928,13 +4574,13 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { reachable: answer.code !== "unreachable", copy: "unknown", copyVersion: version, failure: { ok: false, code: answer.code === "unreachable" ? "unreachable" : "failed", error: answer.error } };
     const body = answer.body;
-    if (isRecord7(body) && body.ok === true && isRecord7(body.rows)) {
+    if (isRecord8(body) && body.ok === true && isRecord8(body.rows)) {
       const rows = body.rows;
       return { rows: Object.fromEntries(ROW_DEFS.map((row) => [row.id, rows[row.id] ?? null])) };
     }
-    if (isRecord7(body) && body.code === "notManaged")
+    if (isRecord8(body) && body.code === "notManaged")
       return { reachable: true, copy: "managedElsewhere", copyVersion: version };
-    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord7(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
+    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord8(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
   };
   const refreshLabel = async (id) => {
     const known = labels.get(id);
@@ -3949,7 +4595,7 @@ var createControl = (deps) => {
   };
   const readOne = async (id) => {
     const seq = ++readSeq;
-    await refreshLabel(id).catch((error) => deps.log(`reading the device label: ${messageOf3(error)}`));
+    await refreshLabel(id).catch((error) => deps.log(`reading the device label: ${messageOf4(error)}`));
     const result = await peerRead(id);
     const previous = reads.get(id);
     if (stopping || previous && previous.seq > seq || !machine(id))
@@ -3993,7 +4639,7 @@ var createControl = (deps) => {
         if (result === "notOurs")
           timedNotices.set(`revoke-${id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
       }
-      await deps.secrets.delete(secretNameOf(id)).catch((error) => deps.log(`deleting saved access: ${messageOf3(error)}`));
+      await deps.secrets.delete(secretNameOf(id)).catch((error) => deps.log(`deleting saved access: ${messageOf4(error)}`));
       await deps.store.update((draft) => {
         const entry = draft.machines.find((item) => item.id === id);
         if (entry)
@@ -4007,10 +4653,10 @@ var createControl = (deps) => {
     const list = ids ?? data().machines.map((item) => item.id);
     await Promise.all(list.map(readOne));
     await afterRead();
-    await Promise.all(list.map((id) => revokePending(id).catch((error) => deps.log(`removing the old device entry: ${messageOf3(error)}`))));
+    await Promise.all(list.map((id) => revokePending(id).catch((error) => deps.log(`removing the old device entry: ${messageOf4(error)}`))));
     const claims = list.filter((id) => machine(id)?.pendingClaim && reads.get(id)?.reachable === true);
     for (const id of claims) {
-      await claimIfFree(id).catch((error) => deps.log(`claiming ${id}: ${messageOf3(error)}`));
+      await claimIfFree(id).catch((error) => deps.log(`claiming ${id}: ${messageOf4(error)}`));
       await deps.store.update((draft) => {
         const entry = draft.machines.find((item) => item.id === id);
         if (entry)
@@ -4047,10 +4693,10 @@ var createControl = (deps) => {
     if (current === undefined)
       await deps.secrets.set(claimNameOf(id), { url: target.url, bearer: key });
     const sent = await bridgeTo(target, PEER_PATHS.claim, { controlId: controlId(), controlName: deps.controlName, key, currentKey: key }, "write");
-    if (sent.ok && sent.status === 200 && isRecord7(sent.body) && sent.body.ok === true)
+    if (sent.ok && sent.status === 200 && isRecord8(sent.body) && sent.body.ok === true)
       return { ok: true };
-    const owner = sent.ok && isRecord7(sent.body) && isRecord7(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
-    const refused = sent.ok && sent.status === 200 && isRecord7(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
+    const owner = sent.ok && isRecord8(sent.body) && isRecord8(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
+    const refused = sent.ok && sent.status === 200 && isRecord8(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
     if (refused && current === undefined)
       await deps.secrets.delete(claimNameOf(id)).catch(() => {});
     return { ok: false, ambiguous: !refused, text: sent.ok ? `Settings Sync on ${target.name} did not accept this machine.` : sent.error, ...owner ? { managedBy: owner } : {} };
@@ -4113,7 +4759,7 @@ var createControl = (deps) => {
       timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
     else if (result === "failed")
       timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: "warning", text: `Settings Sync could not remove its device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
-    await deps.secrets.delete(secretNameOf(record.id)).catch((error) => deps.log(`deleting saved access: ${messageOf3(error)}`));
+    await deps.secrets.delete(secretNameOf(record.id)).catch((error) => deps.log(`deleting saved access: ${messageOf4(error)}`));
   };
   const forget = (id) => {
     reads.delete(id);
@@ -4131,6 +4777,7 @@ var createControl = (deps) => {
       }
     delete lastHashes[id];
     deps.availability.forget(id);
+    tabs?.forget(id);
   };
   const add = (input) => exclusive(async () => {
     let parsed;
@@ -4470,7 +5117,7 @@ var createControl = (deps) => {
         timedNotices.delete(`install-${id}`);
       else
         timedNotices.set(`install-${id}`, { at: deps.now(), tone: "warning", text: late.text });
-    }, (error) => deps.log(`installing in the background: ${messageOf3(error)}`));
+    }, (error) => deps.log(`installing in the background: ${messageOf4(error)}`));
     return { ok: true, state: await state(), text };
   };
   const takeOver = (id) => exclusive(async () => {
@@ -4548,13 +5195,13 @@ var createControl = (deps) => {
     };
     const mapAnswer = (rows, answer) => {
       const body = answer;
-      if (!isRecord7(body) || body.ok !== true || !Array.isArray(body.results)) {
-        const text = isRecord7(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord7(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
+      if (!isRecord8(body) || body.ok !== true || !Array.isArray(body.results)) {
+        const text = isRecord8(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord8(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
         fill(rows, { result: "failed", text });
         return;
       }
       for (const row of rows) {
-        const got = body.results.find((entry) => isRecord7(entry) && entry.rowId === row.rowId)?.result;
+        const got = body.results.find((entry) => isRecord8(entry) && entry.rowId === row.rowId)?.result;
         results[row.rowId] = got === "applied" ? { result: "written" } : got === "stale" ? { result: "stale" } : { result: "failed", text: `The value cannot be used on ${name}.` };
       }
     };
@@ -4683,7 +5330,7 @@ var createControl = (deps) => {
         readBack(item, uncertain, final, () => cancelled).then((done) => {
           if (done)
             settled = true;
-        }).catch((error) => deps.log(`read-back: ${messageOf3(error)}`));
+        }).catch((error) => deps.log(`read-back: ${messageOf4(error)}`));
       }, ms);
       const cancel = () => {
         cancelled = true;
@@ -4740,7 +5387,7 @@ var createControl = (deps) => {
     return answer();
   });
   const poll = () => {
-    polling ??= exclusive(syncConnections).catch((error) => deps.log(`reading Remote Instances: ${messageOf3(error)}`)).then(() => readAll()).catch((error) => deps.log(`reading machines: ${messageOf3(error)}`)).finally(() => {
+    polling ??= exclusive(syncConnections).catch((error) => deps.log(`reading Remote Instances: ${messageOf4(error)}`)).then(() => readAll()).catch((error) => deps.log(`reading machines: ${messageOf4(error)}`)).finally(() => {
       polling = undefined;
     });
     return polling;
@@ -4760,6 +5407,55 @@ var createControl = (deps) => {
     await within(poll(), answerMs);
     return answer();
   };
+  const tabMachines = () => data().machines.map((item) => {
+    const local = isLocal(item);
+    const read = reads.get(item.id);
+    const ready = local || read?.reachable === true && read.copy === "ready";
+    let unavailable;
+    if (!ready) {
+      if (!read)
+        unavailable = `${item.name} has not been read yet.`;
+      else if (!read.reachable)
+        unavailable = read.failure?.error ?? `Cannot reach ${item.name}.`;
+      else if (read.copy === "missing")
+        unavailable = `Settings Sync is not installed on ${item.name}.`;
+      else if (read.copy === "outdated")
+        unavailable = `Settings Sync on ${item.name} needs an update to show this.`;
+      else if (read.copy === "managedElsewhere")
+        unavailable = `${item.name} is managed from ${read.managedBy ?? "another machine"}.`;
+      else
+        unavailable = read.failure?.error ?? `${item.name} cannot be read right now.`;
+    }
+    return { id: item.id, name: item.name, local, ready, ...unavailable === undefined ? {} : { unavailable }, ...item.serverId === undefined ? {} : { serverId: item.serverId } };
+  });
+  const tabs = deps.inventory ? createTabs({
+    machines: tabMachines,
+    parentId: () => data().parentId,
+    inventory: deps.inventory,
+    localAccess: () => {
+      const local = connections.find((entry) => entry.key === LOCAL_KEY);
+      if (!local)
+        return;
+      const port = Number(new URL(local.url).port);
+      return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
+    },
+    remote: async (id, path, payload, timeoutMs) => {
+      const target = await targetOf(id);
+      if ("ok" in target)
+        return { ok: false, text: target.error };
+      const key = await claimKeyOf(id);
+      if (key === undefined)
+        return { ok: false, text: `${target.name} is managed from another machine.` };
+      const serverId = machine(id)?.serverId;
+      const answer = await callBridge(doFetch, target, peerRequest(path, { ...payload, key, bearer: target.bearer, ...serverId === undefined ? {} : { serverId } }), stopSignal.signal, timeoutMs);
+      return answer.ok ? { ok: true, body: answer.body } : { ok: false, text: answer.error };
+    },
+    target: targetOf,
+    fetch: doFetch,
+    now: deps.now,
+    log: deps.log
+  }) : undefined;
+  const noTabs = { ok: false, code: "unavailable", text: "This part of Settings Sync is not available here." };
   relays.onReady(() => {
     if (!stopping)
       poll();
@@ -4804,7 +5500,15 @@ var createControl = (deps) => {
     apply,
     seen,
     refresh,
-    setSeparate
+    setSeparate,
+    tabs: {
+      extensions: () => tabs ? tabs.extensions() : Promise.resolve(noTabs),
+      accounts: () => tabs ? tabs.accounts() : Promise.resolve(noTabs),
+      harness: () => tabs ? tabs.harness() : Promise.resolve(noTabs),
+      diff: (machineId, file) => tabs ? tabs.diff(machineId, file) : Promise.resolve(noTabs),
+      copy: (extensionId, from, to) => tabs ? tabs.copy(extensionId, from, to) : Promise.resolve(noTabs),
+      update: (extensionId, to) => tabs ? tabs.update(extensionId, to) : Promise.resolve(noTabs)
+    }
   };
 };
 
@@ -4901,12 +5605,1576 @@ var packageZip = async (root) => {
   return storedZip(files);
 };
 
+// src/service/inventory.ts
+import { createHash as createHash6 } from "node:crypto";
+import { promises as fs6 } from "node:fs";
+import os2 from "node:os";
+import path6 from "node:path";
+
+// node_modules/smol-toml/dist/error.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function getLineColFromPtr(string, ptr) {
+  let lines = string.slice(0, ptr).split(/\r?\n/);
+  return [lines.length, lines.pop().length + 1];
+}
+function makeCodeBlock(string, line, column) {
+  let lines = string.split(/\r?\n/);
+  let codeblock = "";
+  let numberLen = (Math.log10(line + 1) | 0) + 1;
+  for (let i = line - 1;i <= line + 1; i++) {
+    let l = lines[i - 1];
+    if (!l)
+      continue;
+    codeblock += i.toString().padEnd(numberLen, " ");
+    codeblock += ":  ";
+    codeblock += l;
+    codeblock += `
+`;
+    if (i === line) {
+      codeblock += " ".repeat(numberLen + column + 2);
+      codeblock += `^
+`;
+    }
+  }
+  return codeblock;
+}
+
+class TomlError extends Error {
+  line;
+  column;
+  codeblock;
+  constructor(message, options) {
+    const [line, column] = getLineColFromPtr(options.toml, options.ptr);
+    const codeblock = makeCodeBlock(options.toml, line, column);
+    super(`Invalid TOML document: ${message}
+
+${codeblock}`, options);
+    this.line = line;
+    this.column = column;
+    this.codeblock = codeblock;
+  }
+  static x(message, ctx, ptr) {
+    throw new TomlError(message, { toml: ctx.s, ptr: ptr ?? ctx.p });
+  }
+}
+
+// node_modules/smol-toml/dist/primitive.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function parseString(ctx) {
+  let startPtr = ctx.p;
+  let c = ctx.s.charCodeAt(ctx.p++);
+  let first = c;
+  let isLiteral = c === 39;
+  let isMultiline = c === ctx.s.charCodeAt(ctx.p) && c === ctx.s.charCodeAt(ctx.p + 1);
+  if (isMultiline) {
+    if ((c = ctx.s.charCodeAt(ctx.p += 2)) === 10)
+      ctx.p++;
+    else if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)
+      ctx.p += 2;
+  }
+  let parsed = "";
+  let sliceStart = ctx.p;
+  let state = 0;
+  for (;ctx.p < ctx.s.length; ctx.p++) {
+    c = ctx.s.charCodeAt(ctx.p);
+    if (isMultiline && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)) {
+      state = state && 3;
+    } else if (c < 32 && c !== 9 || c === 127) {
+      TomlError.x("control characters are not allowed in strings", ctx);
+    } else if ((!state || state === 3) && c === first && (!isMultiline || ctx.s.charCodeAt(ctx.p + 1) === first && ctx.s.charCodeAt(ctx.p + 2) === first)) {
+      if (isMultiline) {
+        if (ctx.s.charCodeAt(ctx.p + 3) === first)
+          ctx.p++;
+        if (ctx.s.charCodeAt(ctx.p + 3) === first)
+          ctx.p++;
+      }
+      if (!state) {
+        let s = ctx.s.slice(sliceStart, ctx.p);
+        parsed = parsed ? parsed + s : s;
+      }
+      ctx.p += isMultiline ? 3 : 1;
+      return parsed;
+    } else if (!state) {
+      if (!isLiteral && c === 92) {
+        parsed += ctx.s.slice(sliceStart, sliceStart = ctx.p);
+        state = 1;
+      }
+    } else if (state === 1) {
+      if (c === 120 || c === 117 || c === 85) {
+        let errPtr = ctx.p++ - 1;
+        let value = 0;
+        let len = c === 120 ? 2 : c === 117 ? 4 : 8;
+        for (let j = 0;j < len; j++, ctx.p++) {
+          let hex = ctx.s.charCodeAt(ctx.p);
+          let digit = hex >= 48 && hex <= 57 ? hex - 48 : hex >= 65 && hex <= 70 ? hex - 65 + 10 : hex >= 97 && hex <= 102 ? hex - 97 + 10 : -1;
+          if (digit < 0)
+            TomlError.x("invalid non-hex character in unicode escape", ctx);
+          value = value << 4 | digit;
+        }
+        if (value < 0 || value > 1114111 || value >= 55296 && value <= 57343) {
+          TomlError.x("invalid unicode escape", ctx, errPtr);
+        }
+        parsed += String.fromCodePoint(value);
+        sliceStart = ctx.p--;
+        state = 0;
+      } else if (isMultiline && (c === 32 || c === 9)) {
+        state = 2;
+      } else {
+        if (c === 98)
+          parsed += "\b";
+        else if (c === 116)
+          parsed += "\t";
+        else if (c === 110)
+          parsed += `
+`;
+        else if (c === 102)
+          parsed += "\f";
+        else if (c === 114)
+          parsed += "\r";
+        else if (c === 101)
+          parsed += "\x1B";
+        else if (c === 34)
+          parsed += '"';
+        else if (c === 92)
+          parsed += "\\";
+        else
+          TomlError.x("unrecognised escape sequence", ctx);
+        sliceStart = ctx.p + 1;
+        state = 0;
+      }
+    } else if (c !== 32 && c !== 9) {
+      if (state === 2)
+        TomlError.x("invalid escape: only line-ending whitespace may be escaped", ctx, sliceStart);
+      state = !isLiteral && c === 92 ? 1 : 0;
+      sliceStart = ctx.p;
+    }
+  }
+  TomlError.x("unfinished string", ctx, startPtr);
+}
+
+// node_modules/smol-toml/dist/date.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+var DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[Tt ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|z|[-+]\d{2}:\d{2})?$/i;
+
+class TomlDate extends Date {
+  #hasDate = false;
+  #hasTime = false;
+  #offset = null;
+  constructor(date, fasttype, unsafeDelim) {
+    let hasDate = true;
+    let hasTime = true;
+    let offset = "Z";
+    let c;
+    if (typeof date === "string") {
+      if (fasttype)
+        prep: {
+          if (fasttype < 3) {
+            if (+date.slice(11, 13) > 23) {
+              date = "";
+              break prep;
+            }
+            if (fasttype === 2) {
+              offset = null;
+              date += "Z";
+            } else if ((c = date.charCodeAt(date.length - 1)) !== 90 && c !== 122) {
+              offset = date.slice(date.length - 6);
+            }
+            if (unsafeDelim)
+              date = date.slice(0, 10) + "T" + date.slice(11);
+          } else if (fasttype === 4) {
+            date = +date.slice(0, 2) > 23 ? "" : `0000-01-01T${date}Z`;
+          }
+          hasDate = fasttype !== 4;
+          hasTime = fasttype !== 3;
+        }
+      else {
+        let match = date.match(DATE_TIME_RE);
+        if (match) {
+          if (!match[1]) {
+            hasDate = false;
+            date = `0000-01-01T${date}`;
+          }
+          hasTime = !!match[2];
+          hasTime && date[10] === " " && (date = date.replace(" ", "T"));
+          if (match[2] && +match[2] > 23) {
+            date = "";
+          } else {
+            offset = match[3] || null;
+            if (!offset && hasTime)
+              date += "Z";
+          }
+        } else {
+          date = "";
+        }
+      }
+    }
+    super(date);
+    if (!isNaN(this.getTime())) {
+      this.#hasDate = hasDate;
+      this.#hasTime = hasTime;
+      this.#offset = offset;
+    }
+  }
+  isDateTime() {
+    return this.#hasDate && this.#hasTime;
+  }
+  isLocal() {
+    return !this.#hasDate || !this.#hasTime || !this.#offset;
+  }
+  isDate() {
+    return this.#hasDate && !this.#hasTime;
+  }
+  isTime() {
+    return this.#hasTime && !this.#hasDate;
+  }
+  isValid() {
+    return this.#hasDate || this.#hasTime;
+  }
+  toISOString() {
+    let iso = super.toISOString();
+    if (this.isDate())
+      return iso.slice(0, 10);
+    if (this.isTime())
+      return iso.slice(11, 23);
+    if (this.#offset === null)
+      return iso.slice(0, -1);
+    if (this.#offset === "Z" || this.#offset === "z")
+      return iso;
+    let offset = +this.#offset.slice(1, 3) * 60 + +this.#offset.slice(4, 6);
+    offset = this.#offset[0] === "-" ? offset : -offset;
+    let offsetDate = new Date(this.getTime() - offset * 60000);
+    return offsetDate.toISOString().slice(0, -1) + this.#offset;
+  }
+  static wrapAsOffsetDateTime(jsDate, offset = "Z") {
+    let date = new TomlDate(jsDate);
+    date.#offset = offset;
+    return date;
+  }
+  static wrapAsLocalDateTime(jsDate) {
+    let date = new TomlDate(jsDate);
+    date.#offset = null;
+    return date;
+  }
+  static wrapAsLocalDate(jsDate) {
+    let date = new TomlDate(jsDate);
+    date.#hasTime = false;
+    date.#offset = null;
+    return date;
+  }
+  static wrapAsLocalTime(jsDate) {
+    let date = new TomlDate(jsDate);
+    date.#hasDate = false;
+    date.#offset = null;
+    return date;
+  }
+}
+
+// node_modules/smol-toml/dist/extract.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function isDigit(char, base = 10) {
+  return base === 16 ? char > 47 && char < 58 || char > 64 && char < 71 || char > 96 && char < 103 : char > 47 && char < 48 + base;
+}
+function isEndOfValue(char, delim) {
+  return char === 32 || char === 9 || char === 10 || char === 13 || delim && (char === delim || char === 44) || char === 35;
+}
+function extractValue(ctx, end) {
+  let errPtr = ctx.p;
+  let c = ctx.s.charCodeAt(ctx.p);
+  if (c === 91 || c === 123) {
+    ctx.d-- || TomlError.x("document contains excessively nested structures. aborting.", ctx);
+    let value = c === 91 ? parseArray(ctx) : parseInlineTable(ctx);
+    ctx.d++;
+    return value;
+  }
+  if (c === 34 || c === 39) {
+    return parseString(ctx);
+  }
+  if (c === 116) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 114 || ctx.s.charCodeAt(++ctx.p) !== 117 || ctx.s.charCodeAt(++ctx.p) !== 101)
+      TomlError.x("invalid value", ctx, errPtr);
+    return ctx.p++, true;
+  }
+  if (c === 102) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 108 || ctx.s.charCodeAt(++ctx.p) !== 115 || ctx.s.charCodeAt(++ctx.p) !== 101)
+      TomlError.x("invalid value", ctx, errPtr);
+    return ctx.p++, false;
+  }
+  if (c === 43 || c === 45) {
+    return parseNumber(ctx, ctx.p, ctx.s.charCodeAt(++ctx.p), 44 - c, end);
+  }
+  if (ctx.s.charCodeAt(ctx.p + 4) === 45 && ctx.s.charCodeAt(ctx.p + 7) === 45) {
+    return parseDate(ctx, c, end);
+  }
+  if (ctx.s.charCodeAt(ctx.p + 2) === 58) {
+    return parseTime(ctx, c, end);
+  }
+  return parseNumber(ctx, ctx.p, c, 0, end);
+}
+function parseNumber(ctx, startPtr, startChr, sign, endChr) {
+  let c = startChr;
+  let state = 0;
+  let hasUnderscores = false;
+  if (c === 105) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 110 || ctx.s.charCodeAt(++ctx.p) !== 102)
+      TomlError.x("invalid value", ctx, startPtr);
+    return ctx.p++, (sign || 1) / 0;
+  }
+  if (c === 110) {
+    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 110)
+      TomlError.x("invalid value", ctx, startPtr);
+    return ctx.p++, NaN;
+  }
+  if (c === 48) {
+    if (++ctx.p >= ctx.s.length || isEndOfValue(c = ctx.s.charCodeAt(ctx.p), endChr))
+      return ctx.bi === true ? 0n : 0;
+    if (!sign) {
+      if (c === 120)
+        return parseIntegerBaseN(ctx, startPtr, 16, endChr);
+      else if (c === 98)
+        return parseIntegerBaseN(ctx, startPtr, 2, endChr);
+      else if (c === 111)
+        return parseIntegerBaseN(ctx, startPtr, 8, endChr);
+    }
+    if (c === 46)
+      state = 2;
+    else if (c === 101 || c === 69)
+      state = 4;
+    else
+      TomlError.x("illegal leading zero", ctx, startPtr);
+  } else if (!isDigit(c))
+    TomlError.x("invalid value", ctx, startPtr);
+  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
+    if (!state)
+      state = 1;
+    if (c === 95) {
+      if (!(state & 1))
+        TomlError.x("illegal underscore", ctx);
+      state += 11;
+      hasUnderscores = true;
+    } else if (state === 1 && c === 46)
+      state = 2;
+    else if ((state === 1 || state === 3) && (c === 101 || c === 69))
+      state = 4;
+    else if (state === 4 && (c === 43 || c === 45)) {
+      state = 6;
+    } else if (!isDigit(c))
+      TomlError.x(`illegal character in numeric literal`, ctx);
+    else if (state > 9)
+      state -= 11;
+    else if (!(state & 1))
+      state++;
+  }
+  if (!state) {
+    let val = (startChr - 48) * (sign || 1);
+    return ctx.bi === true ? BigInt(val) : val;
+  }
+  if (!(state & 1))
+    TomlError.x("unfinished numeric value", ctx, startPtr);
+  let str = ctx.s.slice(startPtr, ctx.p);
+  if (hasUnderscores)
+    str = str.replaceAll("_", "");
+  return state > 1 ? parseFloat(str) : parseInteger(ctx, str, 10, startPtr);
+}
+function parseIntegerBaseN(ctx, startPtr, base, endChr) {
+  let c, underscore = 1;
+  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
+    if (c === 95) {
+      if (underscore & 1)
+        TomlError.x("illegal underscore", ctx);
+      underscore = 3;
+    } else if (!isDigit(c, base))
+      TomlError.x(`illegal character in numeric literal`, ctx);
+    else if (underscore & 1)
+      underscore--;
+  }
+  if (underscore & 1)
+    TomlError.x("unfinished numeric value", ctx);
+  let str = ctx.s.slice(startPtr + 2, ctx.p);
+  if (underscore)
+    str = str.replaceAll("_", "");
+  return parseInteger(ctx, str, base, startPtr);
+}
+function parseInteger(ctx, str, base, startPtr) {
+  if (ctx.bi !== true)
+    int: {
+      let val = parseInt(str, base);
+      if (!Number.isSafeInteger(val)) {
+        if (ctx.bi)
+          break int;
+        TomlError.x("integer value cannot be represented losslessly", ctx, startPtr);
+      }
+      return val;
+    }
+  return base === 10 ? BigInt(str) : BigInt((base === 2 ? "0b" : base === 8 ? "0o" : "0x") + str);
+}
+function parseDate(ctx, c, endChr) {
+  let startPtr = ctx.p++, unsafeSeparator;
+  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++))) {
+    return parseNumber(ctx, ctx.p = startPtr, c, 0, endChr);
+  }
+  ctx.p += 5;
+  if (!isDigit(ctx.s.charCodeAt(ctx.p++)))
+    TomlError.x("invalid date-time: date part is malformed", ctx, startPtr);
+  if (ctx.p >= ctx.s.length || ((c = ctx.s.charCodeAt(ctx.p)) !== 32 || (unsafeSeparator = true, !isDigit(ctx.s.charCodeAt(ctx.p + 1)))) && c !== 84 && c !== 116) {
+    let t = ctx.s.slice(startPtr, ctx.p);
+    return readDate(ctx, t, 3, false, startPtr);
+  }
+  if (ctx.s.charCodeAt(ctx.p += 3) !== 58)
+    TomlError.x("invalid date-time: time part is malformed", ctx, startPtr);
+  if (ctx.s.charCodeAt(ctx.p += 3) === 58)
+    ctx.p += 3;
+  if (ctx.s.charCodeAt(ctx.p) === 46)
+    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
+      ;
+  if (c = ctx.s.charCodeAt(ctx.p)) {
+    if (c === 90 || c === 122) {
+      let t = ctx.s.slice(startPtr, ++ctx.p);
+      return readDate(ctx, t, 1, unsafeSeparator, startPtr, "[+00:00]");
+    }
+    if (c === 43 || c === 45) {
+      let t = ctx.s.slice(startPtr, ctx.p += 6);
+      return readDate(ctx, t, 1, unsafeSeparator, startPtr, !ctx.ld && "[" + ctx.s.slice(ctx.p - 6, ctx.p) + "]");
+    }
+  }
+  let t = ctx.s.slice(startPtr, ctx.p);
+  return readDate(ctx, t, 2, unsafeSeparator, startPtr);
+}
+function parseTime(ctx, c, endChr) {
+  let start = ctx.p;
+  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(++ctx.p))) {
+    return parseNumber(ctx, --ctx.p, c, 0, endChr);
+  }
+  if (ctx.s.charCodeAt(ctx.p += 4) === 58)
+    ctx.p += 3;
+  if (ctx.s.charCodeAt(ctx.p) === 46)
+    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
+      ;
+  let t = ctx.s.slice(start, ctx.p);
+  return readDate(ctx, t, 4, false, start);
+}
+function readDate(ctx, str, type, unsafeDelim, errPtr, temporalSuffix) {
+  if (ctx.ld) {
+    let date = new TomlDate(str, type, unsafeDelim);
+    if (!date.isValid())
+      TomlError.x("invalid date", ctx, errPtr);
+    return date;
+  }
+  try {
+    if (temporalSuffix)
+      str += temporalSuffix;
+    switch (type) {
+      case 1:
+        return Temporal.ZonedDateTime.from(str);
+      case 2:
+        return Temporal.PlainDateTime.from(str);
+      case 3:
+        return Temporal.PlainDate.from(str);
+      case 4:
+        return Temporal.PlainTime.from(str);
+    }
+  } catch (e) {
+    TomlError.x(e instanceof Error ? e.message : "" + e, ctx, errPtr);
+  }
+}
+
+// node_modules/smol-toml/dist/util.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function skipComment(ctx) {
+  for (;ctx.p < ctx.s.length; ctx.p++) {
+    let c = ctx.s.charCodeAt(ctx.p);
+    if (c === 10)
+      break;
+    if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10) {
+      ctx.p++;
+      break;
+    }
+    if (c < 32 && c !== 9 || c === 127) {
+      TomlError.x("control characters are not allowed in comments", ctx);
+    }
+  }
+}
+function skipVoid(ctx, banNewLines, banComments) {
+  let c;
+  while (ctx.p < ctx.s.length) {
+    while (ctx.p < ctx.s.length && ((c = ctx.s.charCodeAt(ctx.p)) === 32 || c === 9 || !banNewLines && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)))
+      ctx.p++;
+    if (banComments || c !== 35)
+      break;
+    skipComment(ctx);
+  }
+}
+
+// node_modules/smol-toml/dist/struct.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function parseKey(ctx, end = 61) {
+  let startPtr;
+  let state = 0;
+  let parsed = [];
+  let sliceStart;
+  let c = ctx.s.charCodeAt(startPtr = ctx.p);
+  do {
+    if (c === end) {
+      if (!state)
+        TomlError.x("unexpected end of key", ctx);
+      if (state === 1)
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+      return ctx.p++, parsed;
+    } else if (c === 46) {
+      if (!state)
+        TomlError.x("illegal empty bare key", ctx);
+      if (state === 1)
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+      state = 0;
+    } else if (!state && (c === 34 || c === 39)) {
+      if (c === ctx.s.charCodeAt(ctx.p + 1) && c === ctx.s.charCodeAt(ctx.p + 2))
+        TomlError.x("illegal quoted key: multiline strings are not allowed", ctx);
+      parsed.push(parseString(ctx));
+      state = 2;
+      ctx.p--;
+    } else if (c === 32 || c === 9) {
+      if (state === 1) {
+        parsed.push(ctx.s.slice(sliceStart, ctx.p));
+        state = 2;
+      }
+    } else if (state === 2 || c < 48 && c !== 45 || c > 57 && c < 65 || c > 90 && c < 97 && c !== 95 || c > 122) {
+      TomlError.x("illegal character in key", ctx);
+    } else if (!state) {
+      state = 1;
+      sliceStart = ctx.p;
+    }
+  } while (c = ctx.s.charCodeAt(++ctx.p));
+  TomlError.x("incomplete key-value: cannot find end of key", ctx, startPtr);
+}
+function parseInlineTable(ctx) {
+  let startPtr = ctx.p++;
+  let res = Object.create(null);
+  let seen = new Set;
+  let c;
+  while (ctx.p < ctx.s.length) {
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p)) === 125) {
+      ctx.p++;
+      return res;
+    }
+    let k;
+    let t = res;
+    let hasOwn = false;
+    let errPtr = ctx.p;
+    let key = parseKey(ctx);
+    for (let i = 0;i < key.length; i++) {
+      if (i)
+        t = hasOwn ? t[k] : t[k] = Object.create(null);
+      k = key[i];
+      if ((hasOwn = Object.hasOwn(t, k)) && (typeof t[k] !== "object" || seen.has(t[k]))) {
+        TomlError.x("trying to redefine an already defined value", ctx, errPtr);
+      }
+      let unsafe = k === "__proto__";
+      if (ctx.uk && (unsafe || k === "constructor")) {
+        t = ctx.uk !== 1 && TomlError.x("document contains an unsafe property", ctx, errPtr);
+        break;
+      }
+      if (!hasOwn && unsafe) {
+        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
+      }
+    }
+    if (hasOwn) {
+      TomlError.x("trying to redefine an already defined value", ctx, errPtr);
+    }
+    skipVoid(ctx, true, true);
+    let value = extractValue(ctx, 125);
+    if (t && typeof (t[k] = value) === "object")
+      seen.add(value);
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p++)) === 125) {
+      return res;
+    }
+    if (c !== 44)
+      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
+  }
+  TomlError.x("unfinished table", ctx, startPtr);
+}
+function parseArray(ctx) {
+  let startPtr = ctx.p++;
+  let res = [];
+  let c;
+  while (ctx.p < ctx.s.length) {
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p)) === 93) {
+      ctx.p++;
+      return res;
+    }
+    res.push(extractValue(ctx, 93));
+    skipVoid(ctx);
+    if ((c = ctx.s.charCodeAt(ctx.p++)) === 93) {
+      return res;
+    }
+    if (c !== 44)
+      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
+  }
+  TomlError.x("unfinished array", ctx, startPtr);
+}
+
+// node_modules/smol-toml/dist/parse.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+function peekTable(ctx, key, table, meta, type) {
+  let t = table;
+  let m = meta;
+  let k;
+  let hasOwn = false;
+  let state;
+  for (let i = 0;i < key.length; i++) {
+    if (i) {
+      t = hasOwn ? t[k] : t[k] = Object.create(null);
+      m = (state = m[k]).c;
+      if (type === 0 && (state.t === 1 || state.t === 2)) {
+        return null;
+      }
+      if (state.t === 2) {
+        let l = t.length - 1;
+        t = t[l];
+        m = m[l].c;
+      }
+    }
+    k = key[i];
+    if ((hasOwn = Object.hasOwn(t, k)) && m[k]?.t === 0 && m[k]?.d) {
+      return null;
+    }
+    if (!hasOwn) {
+      let unsafe = k === "__proto__";
+      if (ctx.uk && (unsafe || k === "constructor"))
+        return false;
+      if (unsafe) {
+        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
+        Object.defineProperty(m, k, { enumerable: true, configurable: true, writable: true });
+      }
+      m[k] = {
+        t: i < key.length - 1 && type === 2 ? 3 : type,
+        d: false,
+        i: 0,
+        c: Object.create(null)
+      };
+    }
+  }
+  state = m[k];
+  if (state.t !== type && !(type === 1 && state.t === 3)) {
+    return null;
+  }
+  if (type === 2) {
+    if (!state.d) {
+      state.d = true;
+      t[k] = [];
+    }
+    t[k].push(t = Object.create(null));
+    state.c[state.i++] = state = { t: 1, d: false, i: 0, c: Object.create(null) };
+  }
+  if (state.d) {
+    return null;
+  }
+  state.d = true;
+  if (type === 1) {
+    t = hasOwn ? t[k] : t[k] = Object.create(null);
+  } else if (type === 0 && hasOwn) {
+    return null;
+  }
+  return [k, t, state.c];
+}
+function validateTablePeek(ctx, peek, ptr) {
+  if (peek === null || ctx.uk === 2)
+    TomlError.x(peek === null ? "trying to redefine an already defined table or value" : "document contains an unsafe property", ctx, ptr);
+}
+function parse(toml, options = {}) {
+  let ctx = {
+    s: toml,
+    p: 0,
+    d: options.maxDepth ?? 1000,
+    bi: options.integersAsBigInt ?? false,
+    ld: options.useLegacyDate ?? true,
+    uk: options.unsafeKeyBehaviour === "throw" ? 2 : options.unsafeKeyBehaviour === "drop" ? 1 : 0
+  };
+  let res = Object.create(null);
+  let meta = Object.create(null);
+  let tmp;
+  let skipping = false;
+  let tbl = res;
+  let m = meta;
+  if (toml.charCodeAt(0) === 65279)
+    ctx.p++;
+  skipVoid(ctx);
+  while (ctx.p < toml.length) {
+    if (toml.charCodeAt(ctx.p) === 91) {
+      let isTableArray = toml.charCodeAt(++ctx.p) === 91;
+      tmp = ctx.p += +isTableArray;
+      skipping = false;
+      let k = parseKey(ctx, 93);
+      if (isTableArray) {
+        if (toml.charCodeAt(ctx.p) !== 93) {
+          TomlError.x("expected end of table array declaration", ctx);
+        }
+        ctx.p++;
+      }
+      let p = peekTable(ctx, k, res, meta, isTableArray ? 2 : 1);
+      if (!p) {
+        validateTablePeek(ctx, p, tmp);
+        skipping = true;
+      } else {
+        m = p[2];
+        tbl = p[1];
+      }
+    } else {
+      tmp = ctx.p;
+      let k = parseKey(ctx);
+      let p = peekTable(ctx, k, tbl, m, 0);
+      if (!p && !skipping)
+        validateTablePeek(ctx, p, tmp);
+      skipVoid(ctx, true, true);
+      let v = extractValue(ctx, undefined);
+      if (p && !skipping)
+        p[1][p[0]] = v;
+    }
+    skipVoid(ctx, true);
+    if (ctx.p < toml.length && (tmp = toml.charCodeAt(ctx.p)) !== 10 && (tmp !== 13 || toml.charCodeAt(ctx.p + 1) !== 10)) {
+      TomlError.x("each key-value declaration must be followed by an end-of-line", ctx);
+    }
+    skipVoid(ctx);
+  }
+  return res;
+}
+
+// node_modules/smol-toml/dist/stringify.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+var HAS_WELLFORMED = !!"".isWellFormed;
+
+// node_modules/smol-toml/dist/index.js
+/*!
+ * Copyright (c) Squirrel Chat et al., All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the copyright holder nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+// src/shared/tabs.ts
+var MAX_INSTRUCTION_BYTES = 200 * 1024;
+
+// src/service/scrub.ts
+var HIDDEN = "(hidden)";
+var PREFIXES = /(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{6,}|sk_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}|glpat-[A-Za-z0-9_-]{6,}|xox[abposr]-[A-Za-z0-9-]{6,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,})/;
+var BEARER = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}/i;
+var PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY/;
+var ASSIGNED = /\b(api[_-]?key|apikey|access[_-]?key|secret|token|password|passwd|pwd|authorization|auth[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["']?[^\s"',;]{4,}/i;
+var URL_PART = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+var LONG_TOKEN = /[A-Za-z0-9_+=.-]{24,}/g;
+var ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/|~[\\/])/;
+var entropy = (text) => {
+  const counts = new Map;
+  for (const char of text)
+    counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const share = count / text.length;
+    bits -= share * Math.log2(share);
+  }
+  return bits;
+};
+var randomLooking = (token) => {
+  if (/^[0-9a-f]{32,}$/i.test(token))
+    return true;
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((pattern) => pattern.test(token)).length;
+  if (classes < 2)
+    return false;
+  const words = token.split(/[-_.]/).filter(Boolean);
+  if (words.length > 1 && words.every((word) => word.length <= 12))
+    return false;
+  return entropy(token) >= 4;
+};
+var urlLeaks = (raw) => {
+  try {
+    const url = new URL(raw);
+    return url.username !== "" || url.password !== "" || url.search !== "";
+  } catch {
+    return false;
+  }
+};
+var looksSecret = (text) => {
+  if (PREFIXES.test(text) || BEARER.test(text) || PRIVATE_KEY.test(text) || ASSIGNED.test(text))
+    return true;
+  for (const url of text.match(URL_PART) ?? [])
+    if (urlLeaks(url))
+      return true;
+  const withoutUrls = text.replace(URL_PART, (url) => {
+    try {
+      const parsed = new URL(url);
+      return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+      return url;
+    }
+  });
+  return (withoutUrls.match(LONG_TOKEN) ?? []).some(randomLooking);
+};
+var baseName = (value) => value.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? value;
+var scrub = (value, max = 200) => {
+  const text = typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+  if (looksSecret(text))
+    return HIDDEN;
+  const shown = ABSOLUTE.test(text) ? baseName(text) : text;
+  return shown.length > max ? `${shown.slice(0, max - 1)}…` : shown;
+};
+var isLocalPath = (value) => ABSOLUTE.test(value) || /^\.{1,2}[\\/]/.test(value) || value.startsWith("file:");
+var maskLines = (text) => text.split(/\r?\n/).map((line) => looksSecret(line) ? "(hidden line)" : line).join(`
+`);
+
+// src/service/inventory.ts
+var MAX_PACK_BYTES = 5500000;
+var MAX_PACK_FILES = 500;
+var MAX_PACK_UNCOMPRESSED = 40 * 1024 * 1024;
+var MAX_CONFIG_BYTES = 8 * 1024 * 1024;
+var HOST_MS = 7000;
+var PROBE_MS = 1500;
+var HOST_CACHE_MS = 5 * 60000;
+var ROW_MAX = 300;
+var CAPABILITY = /^[a-zA-Z]{1,40}$/;
+var NAME = /^[\w.@:/ +-]{1,120}$/;
+var isRecord9 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var text5 = (value) => typeof value === "string" ? value.trim() : "";
+var hash = (value) => createHash6("sha256").update(value).digest("hex").slice(0, 32);
+var row = (key, label, shown, value = shown) => ({ key: scrub(key, 160), label: scrub(label, 120), text: shown, value });
+var cap = (list) => list.slice(0, ROW_MAX);
+var messageOf5 = (error) => error instanceof Error ? error.message : String(error);
+var stripJsonc = (source) => {
+  let out = "";
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === '"') {
+      let end = index + 1;
+      while (end < source.length && source[end] !== '"')
+        end += source[end] === "\\" ? 2 : 1;
+      out += source.slice(index, end + 1);
+      index = end + 1;
+    } else if (char === "/" && next === "/") {
+      while (index < source.length && source[index] !== `
+`)
+        index += 1;
+    } else if (char === "/" && next === "*") {
+      const end = source.indexOf("*/", index + 2);
+      index = end === -1 ? source.length : end + 2;
+    } else {
+      out += char;
+      index += 1;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+};
+var parseJsonc = (source) => JSON.parse(stripJsonc(source.replace(/^\uFEFF/, "")));
+var readText = async (file, max = MAX_CONFIG_BYTES) => {
+  try {
+    const stat = await fs6.stat(file);
+    if (!stat.isFile() || stat.size > max)
+      return;
+    return await fs6.readFile(file, "utf8");
+  } catch {
+    return;
+  }
+};
+var readConfig = async (file, kind) => {
+  const source = await readText(file);
+  if (source === undefined)
+    return;
+  try {
+    const parsed = kind === "toml" ? parse(source) : parseJsonc(source);
+    return isRecord9(parsed) ? parsed : undefined;
+  } catch {
+    return;
+  }
+};
+var exists = async (dir) => {
+  try {
+    return (await fs6.stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+};
+var at = (root, dotted) => dotted.split(".").reduce((value, part) => isRecord9(value) ? value[part] : undefined, root);
+var valueText = (value) => {
+  if (typeof value === "boolean")
+    return value ? "on" : "off";
+  if (typeof value === "number" && Number.isFinite(value))
+    return String(value);
+  if (typeof value === "string")
+    return scrub(value);
+  return;
+};
+var versionOf = (value) => {
+  const shown = text5(value);
+  return /^[0-9A-Za-z.+_-]{1,40}$/.test(shown) ? shown : undefined;
+};
+var publicGitUrl = (value) => {
+  try {
+    const url = new URL(text5(value));
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+      return;
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return;
+  }
+};
+var extensionsOf = (catalog) => {
+  const guests = isRecord9(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
+  const list = [];
+  for (const guest of guests.slice(0, ROW_MAX)) {
+    if (!isRecord9(guest) || !NAME.test(text5(guest.id)) || guest.source === "bundled")
+      continue;
+    const source = guest.source === "git" ? "git" : guest.source === "zip" ? "zip" : guest.source === "path" ? "folder" : undefined;
+    if (!source)
+      continue;
+    const capabilities = isRecord9(guest.capabilities) ? guest.capabilities : {};
+    const names = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && CAPABILITY.test(entry)) : [];
+    const origin = isRecord9(guest.origin) ? guest.origin : {};
+    const gitUrl = source === "git" ? publicGitUrl(origin.url) : undefined;
+    const ref = source === "git" && typeof origin.ref === "string" && /^[\w./-]{1,120}$/.test(origin.ref) ? origin.ref : undefined;
+    const version = versionOf(guest.version);
+    list.push({
+      id: text5(guest.id),
+      name: scrub(text5(guest.name) || text5(guest.id), 120),
+      ...version ? { version } : {},
+      enabled: guest.enabled !== false,
+      source,
+      ...gitUrl ? { gitUrl } : {},
+      ...ref ? { ref } : {},
+      requested: names(capabilities.requested),
+      granted: names(capabilities.granted)
+    });
+  }
+  return list;
+};
+var loginOf = (account) => {
+  if (!isRecord9(account))
+    return;
+  const user = isRecord9(account.user) ? account.user : {};
+  const login = text5(user.username) || text5(user.login) || text5(user.name);
+  return login ? scrub(login, 60) : undefined;
+};
+var hostOf2 = (instance) => {
+  try {
+    return new URL(instance.includes("://") ? instance : `https://${instance}`).host;
+  } catch {
+    return scrub(instance, 80);
+  }
+};
+var dataOf = (body) => isRecord9(body) && Array.isArray(body.data) ? body.data : Array.isArray(body) ? body : [];
+var providersOf = (providers, models, integrations) => {
+  const connected = new Set;
+  for (const entry of dataOf(integrations)) {
+    if (isRecord9(entry) && Array.isArray(entry.connections) && entry.connections.length > 0 && typeof entry.id === "string")
+      connected.add(entry.id);
+  }
+  const modelIds = new Map;
+  for (const model of dataOf(models)) {
+    if (!isRecord9(model) || typeof model.providerID !== "string" || model.enabled === false)
+      continue;
+    const id = text5(model.modelID) || text5(model.id);
+    if (!id)
+      continue;
+    const list = modelIds.get(model.providerID) ?? [];
+    list.push(scrub(id, 120));
+    modelIds.set(model.providerID, list);
+  }
+  return cap(dataOf(providers).flatMap((provider) => {
+    if (!isRecord9(provider) || typeof provider.id !== "string" || !NAME.test(provider.id))
+      return [];
+    const ids = [...new Set(modelIds.get(provider.id) ?? [])].sort();
+    const integration = text5(provider.integrationID) || provider.id;
+    const state = connected.has(integration) ? "connected" : "not connected";
+    const shown = `${state} · ${ids.length} ${ids.length === 1 ? "model" : "models"}`;
+    return [{ ...row(provider.id, text5(provider.name) || provider.id, shown, `${state}|${ids.join(",")}`), models: ids }];
+  }));
+};
+var agentsOf = (agents) => cap(dataOf(agents).flatMap((agent) => {
+  if (!isRecord9(agent))
+    return [];
+  const name = text5(agent.name) || text5(agent.id);
+  if (!name)
+    return [];
+  return [row(name, name, agent.hidden === true ? "hidden" : "shown")];
+}));
+var mcpOf = (servers) => cap(dataOf(servers).flatMap((server) => {
+  if (!isRecord9(server) || typeof server.name !== "string")
+    return [];
+  const status = isRecord9(server.status) && typeof server.status.status === "string" ? server.status.status : "unknown";
+  return [row(server.name, server.name, ["connected", "pending", "disabled", "failed", "needs_auth"].includes(status) ? status : "unknown")];
+}));
+var identitiesOf = (identities) => cap((Array.isArray(identities) ? identities : []).flatMap((identity) => {
+  if (!isRecord9(identity))
+    return [];
+  const name = text5(identity.name) || text5(identity.userName);
+  if (!name)
+    return [];
+  const parts = [text5(identity.userName), text5(identity.userEmail), text5(identity.transport)].filter(Boolean).map((part) => scrub(part, 120));
+  return [row(name, name, parts.join(" · "))];
+}));
+var pluginSpec = (entry) => {
+  const spec = typeof entry === "string" ? entry : Array.isArray(entry) ? entry[0] : isRecord9(entry) ? entry.package ?? entry.name ?? entry.module : undefined;
+  if (typeof spec !== "string" || !spec.trim())
+    return;
+  return isLocalPath(spec.trim()) ? `local plugin: ${baseName(spec.trim().replace(/^file:(\/\/)?/, ""))}` : scrub(spec.trim(), 160);
+};
+var marketplaceText = (source) => {
+  const inner = isRecord9(source) && isRecord9(source.source) ? source.source : source;
+  if (!isRecord9(inner))
+    return typeof inner === "string" ? isLocalPath(inner) ? `local: ${baseName(inner)}` : scrub(inner) : "configured";
+  if (typeof inner.repo === "string")
+    return scrub(inner.repo, 160);
+  if (typeof inner.url === "string") {
+    try {
+      const url = new URL(inner.url);
+      if (url.protocol === "file:")
+        return `local: ${baseName(url.pathname)}`;
+      return scrub(`${url.host}${url.pathname}`, 160);
+    } catch {
+      return isLocalPath(inner.url) ? `local: ${baseName(inner.url)}` : "configured";
+    }
+  }
+  if (typeof inner.path === "string")
+    return `local: ${baseName(inner.path)}`;
+  return "configured";
+};
+var namesRows = (value) => isRecord9(value) ? cap(Object.keys(value).sort().map((name) => row(name, name, "configured"))) : [];
+var toolPaths = (home, env) => {
+  const claude = path6.join(home, ".claude");
+  const codex = env.CODEX_HOME?.trim() || path6.join(home, ".codex");
+  const opencode = path6.join(env.XDG_CONFIG_HOME?.trim() || path6.join(home, ".config"), "opencode");
+  return {
+    claude: { dir: claude, instructions: path6.join(claude, "CLAUDE.md") },
+    codex: { dir: codex, instructions: path6.join(codex, "AGENTS.md") },
+    opencode: { dir: opencode, instructions: path6.join(opencode, "AGENTS.md") }
+  };
+};
+var readInstruction = async (file) => {
+  try {
+    const stat = await fs6.stat(file);
+    if (!stat.isFile())
+      return { ok: true, text: null, tooLarge: false };
+    if (stat.size > MAX_INSTRUCTION_BYTES)
+      return { ok: true, text: null, tooLarge: true };
+    return { ok: true, text: maskLines(await fs6.readFile(file, "utf8")), tooLarge: false };
+  } catch {
+    return { ok: true, text: null, tooLarge: false };
+  }
+};
+var settingsRows = (id, sources) => TOOL_SETTINGS[id].flatMap((setting) => {
+  const [head, ...rest] = setting.key.split(".");
+  const value = sources[head] !== undefined && rest.length > 0 && id === "opencode" && head === "cli" ? at(sources.cli, rest.join(".")) : at(sources.main, setting.key);
+  const shown = valueText(value);
+  return shown === undefined ? [] : [row(setting.key, setting.label, shown)];
+});
+var harnessOf = async (home, env = {}) => {
+  const paths = toolPaths(home, env);
+  const tools = [];
+  for (const id of ["claude", "codex", "opencode"]) {
+    const { dir, instructions } = paths[id];
+    const installed = await exists(dir);
+    if (!installed) {
+      tools.push({ id, installed: false, sections: [] });
+      continue;
+    }
+    let main;
+    let cli;
+    let plugins = [];
+    let mcp = [];
+    if (id === "claude") {
+      main = await readConfig(path6.join(dir, "settings.json"), "json");
+      const enabled = isRecord9(main?.enabledPlugins) ? main.enabledPlugins : {};
+      const markets = isRecord9(main?.extraKnownMarketplaces) ? main.extraKnownMarketplaces : {};
+      plugins = [
+        ...Object.keys(enabled).sort().map((name) => row(`plugin:${name}`, name, enabled[name] === false ? "off" : "on")),
+        ...Object.keys(markets).sort().map((name) => row(`marketplace:${name}`, name, marketplaceText(markets[name])))
+      ];
+      const state = await readConfig(path6.join(home, ".claude.json"), "json");
+      mcp = namesRows(state?.mcpServers);
+    } else if (id === "codex") {
+      main = await readConfig(path6.join(dir, "config.toml"), "toml");
+      const pluginTable = isRecord9(main?.plugins) ? main.plugins : {};
+      const markets = isRecord9(main?.marketplaces) ? main.marketplaces : {};
+      plugins = [
+        ...Object.keys(pluginTable).sort().map((name) => {
+          const entry = pluginTable[name];
+          return row(`plugin:${name}`, name, isRecord9(entry) && entry.enabled === false ? "off" : "on");
+        }),
+        ...Object.keys(markets).sort().map((name) => row(`marketplace:${name}`, name, marketplaceText(markets[name])))
+      ];
+      mcp = namesRows(main?.mcp_servers);
+    } else {
+      for (const name of ["opencode.jsonc", "opencode.json", "config.json"]) {
+        main = await readConfig(path6.join(dir, name), "json");
+        if (main)
+          break;
+      }
+      cli = await readConfig(path6.join(dir, "cli.json"), "json");
+      const list = Array.isArray(main?.plugins) ? main.plugins : Array.isArray(main?.plugin) ? main.plugin : [];
+      plugins = list.flatMap((entry) => {
+        const spec = pluginSpec(entry);
+        return spec ? [row(`plugin:${spec}`, spec, spec.startsWith("local plugin:") ? "local" : "listed")] : [];
+      });
+      const servers = isRecord9(main?.mcp) && isRecord9(main.mcp.servers) ? main.mcp.servers : main?.mcp;
+      mcp = namesRows(servers);
+    }
+    const file = await readInstruction(instructions);
+    const instructionRows = file.ok && (file.text !== null || file.tooLarge) ? [row(`file:${id}`, INSTRUCTION_FILES[id], file.tooLarge ? "too large to compare" : `${file.text.split(`
+`).length} lines`, file.tooLarge ? "too-large" : hash(file.text))] : [];
+    tools.push({
+      id,
+      installed: true,
+      sections: [
+        { id: "settings", rows: settingsRows(id, { main, cli }) },
+        { id: "plugins", rows: cap(plugins) },
+        { id: "mcp", rows: mcp },
+        { id: "instructions", rows: instructionRows }
+      ]
+    });
+  }
+  return tools;
+};
+var walk = async (root) => {
+  const found = [];
+  const visit = async (dir, prefix) => {
+    const entries = await fs6.readdir(dir, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const file = path6.join(dir, entry.name);
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink())
+        continue;
+      if (entry.isDirectory()) {
+        if (entry.name === ".git")
+          continue;
+        await visit(file, name);
+      } else if (entry.isFile()) {
+        const stat = await fs6.lstat(file);
+        if (!stat.isFile())
+          continue;
+        found.push({ name, file, size: stat.size });
+        if (found.length > MAX_PACK_FILES)
+          throw new Error("too many files");
+      }
+    }
+  };
+  await visit(root, "");
+  return found;
+};
+var packFolder = async (root) => {
+  let files;
+  try {
+    files = await walk(root);
+  } catch (error) {
+    return { ok: false, code: "tooLarge", text: messageOf5(error) === "too many files" ? "This extension has more files than OpenChamber accepts in a package." : "The extension folder could not be read." };
+  }
+  const total = files.reduce((sum, entry) => sum + entry.size, 0);
+  if (total > MAX_PACK_UNCOMPRESSED)
+    return { ok: false, code: "tooLarge", text: "This extension is larger than OpenChamber accepts in a package." };
+  const zip = storedZip(await Promise.all(files.map(async (entry) => ({ name: entry.name, data: await fs6.readFile(entry.file) }))));
+  if (zip.length > MAX_PACK_BYTES)
+    return { ok: false, code: "tooLarge", text: "This extension is too large to copy through Settings Sync." };
+  return { ok: true, zip: zip.toString("base64"), bytes: zip.length };
+};
+var createInventory = (options) => {
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? Date.now;
+  const home = options.home ?? os2.homedir();
+  const env = options.env ?? process.env;
+  let found;
+  const candidates = async () => {
+    const ports = new Set;
+    const settings = await readConfig(path6.join(options.instanceDir, "settings.json"), "json");
+    if (typeof settings?.desktopLocalPort === "number")
+      ports.add(settings.desktopLocalPort);
+    try {
+      for (const name of await fs6.readdir(path6.join(options.instanceDir, "run"))) {
+        const match = /^openchamber-(\d{2,5})\.json$/.exec(name);
+        if (match)
+          ports.add(Number(match[1]));
+      }
+    } catch {
+      return [...ports];
+    }
+    return [...ports].filter((port) => port > 0 && port < 65536);
+  };
+  const probe = async (port, serverId) => {
+    try {
+      const response = await doFetch(`http://127.0.0.1:${port}/health`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(PROBE_MS) });
+      if (!response.ok)
+        return false;
+      const body = await response.json();
+      return isRecord9(body) && (serverId === undefined || body.serverId === serverId);
+    } catch {
+      return false;
+    }
+  };
+  const hostUrl = async (access) => {
+    if (access.port !== undefined)
+      return await probe(access.port, undefined) ? `http://127.0.0.1:${access.port}` : undefined;
+    if (found && now() - found.at < HOST_CACHE_MS && found.serverId === access.serverId)
+      return found.url;
+    const ports = await candidates();
+    const answers = await Promise.all(ports.map((port) => probe(port, access.serverId)));
+    const port = ports.find((_, index) => answers[index]);
+    if (port === undefined)
+      return;
+    found = { at: now(), url: `http://127.0.0.1:${port}`, ...access.serverId === undefined ? {} : { serverId: access.serverId } };
+    return found.url;
+  };
+  const getJson = async (base, access, route) => {
+    try {
+      const response = await doFetch(`${base}${route}`, { headers: { Accept: "application/json", Authorization: `Bearer ${access.bearer}` }, redirect: "manual", signal: AbortSignal.timeout(HOST_MS) });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+      return await response.json();
+    } catch {
+      return;
+    }
+  };
+  const noHost = { ok: false, code: "noHost", text: "Settings Sync could not reach OpenChamber on its own machine." };
+  const extensions = async (access) => {
+    const base = await hostUrl(access);
+    if (!base)
+      return noHost;
+    const catalog = await getJson(base, access, "/api/guests");
+    if (catalog === undefined)
+      return { ok: false, code: "failed", text: "OpenChamber did not list its extensions." };
+    return { ok: true, extensions: extensionsOf(catalog) };
+  };
+  const codeHosts = async (base, access) => {
+    const listed = await getJson(base, access, "/api/source-control/instances");
+    if (listed === undefined)
+      return;
+    const instances = isRecord9(listed) && Array.isArray(listed.instances) ? listed.instances.slice(0, 20) : [];
+    const rows = await Promise.all(instances.map(async (entry) => {
+      if (!isRecord9(entry) || !NAME.test(text5(entry.provider)) || !text5(entry.instance))
+        return;
+      const provider = text5(entry.provider);
+      const instance = text5(entry.instance);
+      const answer = await getJson(base, access, `/api/source-control/${encodeURIComponent(provider)}/auth/accounts?instance=${encodeURIComponent(instance)}`);
+      const accounts = isRecord9(answer) && Array.isArray(answer.accounts) ? answer.accounts : [];
+      const logins = accounts.flatMap((account) => {
+        const login = loginOf(account);
+        return login ? [`${login}${isRecord9(account) && account.current === true ? " (active)" : ""}`] : [];
+      }).sort();
+      const host = hostOf2(instance);
+      const shown = logins.length === 0 ? "no account" : `${logins.length} ${logins.length === 1 ? "account" : "accounts"}: ${logins.join(", ")}`;
+      return row(`${provider}|${host}`, `${provider} · ${host}`, shown);
+    }));
+    return rows.filter((entry) => entry !== undefined);
+  };
+  const trackers = async (base, access) => {
+    const listed = await getJson(base, access, "/api/tracker/providers");
+    if (listed === undefined)
+      return;
+    const providers = isRecord9(listed) && Array.isArray(listed.providers) ? listed.providers.slice(0, 20) : [];
+    const rows = await Promise.all(providers.map(async (provider) => {
+      if (!isRecord9(provider) || !NAME.test(text5(provider.id)))
+        return;
+      const status = await getJson(base, access, `/api/tracker/${encodeURIComponent(text5(provider.id))}/auth/status`);
+      const shown = status === undefined ? "unknown" : isRecord9(status) && status.connected === true ? "connected" : "not connected";
+      return row(text5(provider.id), text5(provider.name) || text5(provider.id), shown);
+    }));
+    return rows.filter((entry) => entry !== undefined);
+  };
+  const accounts = async (access) => {
+    const base = await hostUrl(access);
+    if (!base)
+      return noHost;
+    const [hosts, identities, trackerRows, providers, models, integrations, agents, mcp] = await Promise.all([
+      codeHosts(base, access),
+      getJson(base, access, "/api/git/identities"),
+      trackers(base, access),
+      getJson(base, access, "/api/provider"),
+      getJson(base, access, "/api/model"),
+      getJson(base, access, "/api/integration"),
+      getJson(base, access, "/api/agent"),
+      getJson(base, access, "/api/mcp")
+    ]);
+    const sections = [
+      ...hosts === undefined ? [] : [{ id: "codeHosts", rows: hosts }],
+      ...identities === undefined ? [] : [{ id: "gitIdentities", rows: identitiesOf(identities) }],
+      ...trackerRows === undefined ? [] : [{ id: "trackers", rows: trackerRows }],
+      ...providers === undefined || models === undefined || integrations === undefined ? [] : [{ id: "providers", rows: providersOf(providers, models, integrations) }],
+      ...agents === undefined ? [] : [{ id: "agents", rows: agentsOf(agents) }],
+      ...mcp === undefined ? [] : [{ id: "mcp", rows: mcpOf(mcp) }]
+    ];
+    if (sections.length === 0)
+      return { ok: false, code: "failed", text: "OpenChamber on that machine did not answer these lists." };
+    return { ok: true, sections };
+  };
+  const harness = async () => ({ ok: true, tools: await harnessOf(home, env) });
+  const file = async (tool) => readInstruction(toolPaths(home, env)[tool].instructions);
+  const pack = async (access, id) => {
+    const base = await hostUrl(access);
+    if (!base)
+      return noHost;
+    const catalog = await getJson(base, access, "/api/guests");
+    const guests = isRecord9(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
+    const guest = guests.find((entry) => isRecord9(entry) && entry.id === id);
+    if (!isRecord9(guest))
+      return { ok: false, code: "notFound", text: "That extension is not installed there." };
+    if (guest.source !== "zip" || typeof guest.path !== "string")
+      return { ok: false, code: "notZip", text: "Only extensions installed from a ZIP are packed this way." };
+    const copies = path6.join(options.instanceDir, "extensions");
+    let root;
+    let allowed;
+    try {
+      root = await fs6.realpath(guest.path);
+      allowed = await fs6.realpath(copies);
+    } catch {
+      return { ok: false, code: "notFound", text: "The extension folder could not be read." };
+    }
+    const relative = path6.relative(allowed, root);
+    if (!relative || relative.startsWith("..") || path6.isAbsolute(relative))
+      return { ok: false, code: "notZip", text: "The extension is not in OpenChamber's own extension folder." };
+    try {
+      return await packFolder(root);
+    } catch (error) {
+      options.log(`packing an extension: ${messageOf5(error)}`);
+      return { ok: false, code: "failed", text: "The extension folder could not be packed." };
+    }
+  };
+  return { extensions, accounts, harness, file, pack };
+};
+
 // src/service/routes.ts
 import { timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 
 // src/service/store.ts
-import { promises as fs6 } from "node:fs";
-import path6 from "node:path";
+import { promises as fs7 } from "node:fs";
+import path7 from "node:path";
 var FILE_NAME = "control.json";
 var HISTORY_KEPT = 200;
 var MACHINE_ID = /^[0-9a-f]{16}$/;
@@ -4915,19 +7183,19 @@ var APP_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 var CHANGED_ON = new Set(["parent", "machine", "unknown"]);
 var HISTORY_KINDS = new Set(["applied", "didNotStick", "parent", "follow", "keepDifferent", "machineAdded", "machineRemoved", "machineRenamed"]);
 var emptyData = () => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false, hiddenKeys: [] });
-var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord10 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var isTime = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-var entries = (value) => isRecord8(value) ? Object.entries(value) : [];
+var entries = (value) => isRecord10(value) ? Object.entries(value) : [];
 var pairOf = (key, ids) => {
   const split = key.indexOf("|");
   return split > 0 && ids.has(key.slice(0, split)) && ROW_BY_ID.has(key.slice(split + 1));
 };
 var sanitize = (raw) => {
-  if (!isRecord8(raw) || raw.version !== 1)
+  if (!isRecord10(raw) || raw.version !== 1)
     throw new Error("unsupported control file");
   const data = emptyData();
   for (const item of Array.isArray(raw.machines) ? raw.machines : []) {
-    if (!isRecord8(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
+    if (!isRecord10(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
       continue;
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== "string" || !isTime(item.addedAt))
@@ -4961,25 +7229,25 @@ var sanitize = (raw) => {
   if (typeof raw.parentId === "string" && ids.has(raw.parentId))
     data.parentId = raw.parentId;
   for (const id of ids) {
-    const saved = isRecord8(raw.follow) ? raw.follow[id] : undefined;
+    const saved = isRecord10(raw.follow) ? raw.follow[id] : undefined;
     const categories = defaultCategories();
     for (const category of CATEGORY_IDS) {
-      const on = isRecord8(saved) && isRecord8(saved.categories) ? saved.categories[category] : undefined;
+      const on = isRecord10(saved) && isRecord10(saved.categories) ? saved.categories[category] : undefined;
       if (typeof on === "boolean")
         categories[category] = on;
     }
-    const kept = isRecord8(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
+    const kept = isRecord10(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
     data.follow[id] = { categories, keepDifferent: [...new Set(kept.filter((row) => typeof row === "string" && ROW_BY_ID.has(row)))] };
   }
   for (const [key, value] of entries(raw.firstSeen)) {
-    if (!pairOf(key, ids) || !isRecord8(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
+    if (!pairOf(key, ids) || !isRecord10(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
       continue;
     if (typeof value.parentHash !== "string" || !HASH.test(value.parentHash) || typeof value.machineHash !== "string" || !HASH.test(value.machineHash))
       continue;
     data.firstSeen[key] = { since: value.since, changedOn: value.changedOn, parentHash: value.parentHash, machineHash: value.machineHash };
   }
   for (const [key, value] of entries(raw.didNotStick)) {
-    if (pairOf(key, ids) && isRecord8(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
+    if (pairOf(key, ids) && isRecord10(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
       data.didNotStick[key] = { at: value.at, hash: value.hash };
   }
   if (isTime(raw.lastSeenAt))
@@ -4990,7 +7258,7 @@ var sanitize = (raw) => {
   if (typeof raw.controlId === "string" && MACHINE_ID.test(raw.controlId))
     data.controlId = raw.controlId;
   for (const item of Array.isArray(raw.history) ? raw.history.slice(-HISTORY_KEPT) : []) {
-    if (!isRecord8(item) || !isTime(item.at) || typeof item.text !== "string")
+    if (!isRecord10(item) || !isTime(item.at) || typeof item.text !== "string")
       continue;
     const entry = { at: item.at, text: item.text.slice(0, 500) };
     if (typeof item.kind === "string" && HISTORY_KINDS.has(item.kind))
@@ -5012,27 +7280,27 @@ var sanitize = (raw) => {
 var writeAtomic = async (file, text) => {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const handle = await fs6.open(tmp, "wx", 384);
+    const handle = await fs7.open(tmp, "wx", 384);
     try {
       await handle.writeFile(text, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await fs6.rename(tmp, file);
+    await fs7.rename(tmp, file);
   } catch (error) {
-    await fs6.rm(tmp, { force: true }).catch(() => {});
+    await fs7.rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
 };
 var openStore = async (dir, now = Date.now) => {
-  await fs6.mkdir(dir, { recursive: true });
-  const file = path6.join(dir, FILE_NAME);
+  await fs7.mkdir(dir, { recursive: true });
+  const file = path7.join(dir, FILE_NAME);
   let data = emptyData();
   let resetNotice;
   let text;
   try {
-    text = await fs6.readFile(file, "utf8");
+    text = await fs7.readFile(file, "utf8");
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
@@ -5042,7 +7310,7 @@ var openStore = async (dir, now = Date.now) => {
       data = sanitize(JSON.parse(text));
     } catch {
       const kept = `${FILE_NAME}.unreadable-${now()}`;
-      await fs6.rename(file, path6.join(dir, kept));
+      await fs7.rename(file, path7.join(dir, kept));
       resetNotice = "The saved machine list and choices could not be read, so Settings Sync started empty. Add the machines again.";
     }
   }
@@ -5169,6 +7437,12 @@ var send = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
 };
+var extensionId = (body) => {
+  const { extensionId: id } = body;
+  if (typeof id !== "string" || !/^[\w.@-]{1,120}$/.test(id))
+    throw invalid("extensionId must name an extension.");
+  return id;
+};
 var ROUTE_MS = 15000;
 var STILL_WORKING = "Settings Sync is still working on an earlier step. Try again in a moment.";
 var createHandler = (options) => {
@@ -5233,11 +7507,25 @@ var createHandler = (options) => {
     "POST /machines/install": panel((body) => control.install(machineId(body, "id"))),
     "POST /machines/take-over": panel((body) => control.takeOver(machineId(body, "id"))),
     "POST /manage-here": panel(() => control.manageHere()),
+    "GET /tabs/extensions": { limit: 0, handle: () => bounded(control.tabs.extensions()) },
+    "GET /tabs/accounts": { limit: 0, handle: () => bounded(control.tabs.accounts()) },
+    "GET /tabs/harness": { limit: 0, handle: () => bounded(control.tabs.harness()) },
+    "POST /tabs/harness/diff": panel((body) => {
+      const { file } = body;
+      if (file !== "claude" && file !== "codex" && file !== "opencode")
+        throw invalid("file must be claude, codex or opencode.");
+      return control.tabs.diff(machineId(body, "machineId"), file);
+    }),
+    "POST /extensions/copy": panel((body) => control.tabs.copy(extensionId(body), machineId(body, "from"), machineId(body, "to"))),
+    "POST /extensions/update": panel((body) => control.tabs.update(extensionId(body), machineId(body, "to"))),
     [`POST ${PEER_PATHS.hello}`]: { limit: PEER_MAX_CHARS, handle: () => peer.hello() },
     [`POST ${PEER_PATHS.claim}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.claim(body) },
     [`POST ${PEER_PATHS.read}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.read(body) },
     [`POST ${PEER_PATHS.write}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.write(body) },
-    [`POST ${PEER_PATHS.release}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.release(body) }
+    [`POST ${PEER_PATHS.release}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.release(body) },
+    [`POST ${PEER_PATHS.tab}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.tab(body) },
+    [`POST ${PEER_PATHS.file}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.file(body) },
+    [`POST ${PEER_PATHS.pack}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.pack(body) }
   };
   const failure = (error) => {
     if (error instanceof RequestError)
@@ -5296,7 +7584,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.7.0",
+  version: "0.8.0",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -5350,13 +7638,14 @@ var package_default = {
     "@openchamber/web": "canary",
     "@types/node": "^26.6.11",
     playwright: "^1.65.1",
+    "smol-toml": "^1.9.1",
     typescript: "^7.0.2"
   }
 };
 
 // src/service/main.ts
 var log = (message) => console.error(`openchamber-sync: ${message}`);
-var messageOf4 = (error) => error instanceof Error ? error.message : String(error);
+var messageOf6 = (error) => error instanceof Error ? error.message : String(error);
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 var dataDirSetting = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? "";
@@ -5364,9 +7653,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535 || !token || !dataDirSet
   log("OPENCHAMBER_SERVICE_PORT, OPENCHAMBER_SERVICE_TOKEN and OPENCHAMBER_SERVICE_DATA_DIR are required");
   process.exit(1);
 }
-var dataDir = path7.resolve(dataDirSetting);
-var instanceDir = path7.dirname(path7.dirname(dataDir));
-var packageRoot = path7.dirname(path7.dirname(fileURLToPath(import.meta.url)));
+var dataDir = path8.resolve(dataDirSetting);
+var instanceDir = path8.dirname(path8.dirname(dataDir));
+var packageRoot = path8.dirname(path8.dirname(fileURLToPath(import.meta.url)));
 var host = createServiceHost({ env: process.env });
 var newId = () => randomBytes3(8).toString("hex");
 var store = await openStore(dataDir);
@@ -5376,15 +7665,17 @@ if (!store.get().controlId) {
   });
 }
 var relays = createRelays({ appVersion: package_default.version, log });
-var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", log });
+var inventory = createInventory({ instanceDir, log });
+var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", inventory, log });
 var control = createControl({
   store,
   secrets: cacheSecrets(await openSecrets(dataDir)),
   availability: createAvailability({ fetch: relays.fetch }),
   relays,
+  inventory,
   peer,
   version: package_default.version,
-  controlName: machineText(os2.hostname().slice(0, 60), false) ?? "another machine",
+  controlName: machineText(os3.hostname().slice(0, 60), false) ?? "another machine",
   packageZip: () => packageZip(packageRoot),
   gitUrl: package_default.repository.url,
   readConnections: () => readAppConnections(instanceDir),
@@ -5397,16 +7688,16 @@ var control = createControl({
   },
   log
 });
-process.on("unhandledRejection", (error) => log(`unexpected failure: ${messageOf4(error)}`));
+process.on("unhandledRejection", (error) => log(`unexpected failure: ${messageOf6(error)}`));
 var server = http.createServer(createHandler({ token, control, peer, log }));
 server.listen(port, "127.0.0.1");
-control.start().catch((error) => log(`starting: ${messageOf4(error)}`));
+control.start().catch((error) => log(`starting: ${messageOf6(error)}`));
 var stopping = false;
 var shutdown = () => {
   if (stopping)
     return;
   stopping = true;
-  control.stop().catch((error) => log(`stopping: ${messageOf4(error)}`)).finally(() => {
+  control.stop().catch((error) => log(`stopping: ${messageOf6(error)}`)).finally(() => {
     server.close();
     process.exit(0);
   });

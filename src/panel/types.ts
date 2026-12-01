@@ -1,4 +1,5 @@
 import type { CategoryId, UnitValue } from '../shared/types.ts';
+import type { AccountsTab, ExtensionsTab, HarnessTab, TabId, ToolId } from '../shared/tabs.ts';
 import type { Client, Result } from './client.ts';
 
 export type View = 'all' | 'computer' | 'desktop' | 'web' | 'mobile';
@@ -52,7 +53,9 @@ export interface State {
   separateWindows: boolean;
 }
 
-export type Screen = { kind: 'overview' } | { kind: 'add' } | { kind: 'machine'; id: string } | { kind: 'history' };
+export type Screen = { kind: 'overview' } | { kind: 'add' } | { kind: 'machine'; id: string } | { kind: 'history' } | { kind: 'file'; file: ToolId; label: string; machine: string };
+export type PanelTab = 'settings' | TabId;
+export type TabData = ExtensionsTab | AccountsTab | HarnessTab;
 export interface Said { tone: 'info' | 'success' | 'warning' | 'error'; title: string; body?: string }
 
 export interface App {

@@ -5,6 +5,7 @@ import { add, box, h, labelled, line, note } from './dom.ts';
 import type { Scope } from './dom.ts';
 import type { Result } from './client.ts';
 import { renderMachineList } from './machines.ts';
+import { checkNow, currentTab, renderTab, renderTabBar, tabHeadline } from './tabs.ts';
 import { bundleApply, bundleNew, bundleTake, columns, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
 import type { Bundle, Line } from './model.ts';
 import type { App, ApplyItem, Difference, Machine, Row, State } from './types.ts';
@@ -125,28 +126,14 @@ const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machi
   scope.hold(mountButton(extra, { label: copyLabel(machine.name, parentName(state)), variant: 'outline', size, disabled: take.length === 0, onClick: () => void app.apply(take) }));
 };
 
-const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
+const shared = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
   const parent = state.machines.find((machine) => machine.id === state.parentId);
   const alone = state.machines.length === 1;
   const away = state.machines.filter((machine) => machine.id !== state.parentId && !machine.online && machine.reach !== 'relay');
-  const { differences, new: fresh } = state.counts;
-  const summary = box(root, 'ss-summary');
-  summary.dataset.focus = 'summary';
-  const headline = alone ? 'One machine so far' : !parent ? 'Choose the parent' : !parent.online ? 'The parent is offline' : differences === 0 ? 'No differences' : count(differences, 'difference');
-  const title = add(summary, h('h2', 'ss-count', headline));
-  if (fresh > 0) {
-    add(title, h('span', 'ss-count-new', ` · ${fresh} new`));
-    scope.hold(mountButton(summary, { label: 'Mark as seen', variant: 'outline', size: 'sm', onClick: () => void app.act(() => app.client.seen(), 'Could not mark them as seen') }));
-  }
-  box(summary, 'ss-grow');
-  scope.hold(mountButton(summary, { label: 'Check now', variant: 'ghost', size: 'sm', onClick: () => void app.act(() => app.client.refresh(), 'Could not check the machines') }));
-
   if (alone) note(root, 'info', 'Add another machine to compare.');
   else if (!parent) note(root, 'info', 'The parent is the machine the others are compared with. Pick it below; nothing changes on any machine.');
   else if (!parent.online) scope.hold(mountBanner(root, { tone: 'warning', title: `${parent.name} does not answer`, body: closed(`${machineProblem(parent) ? `${machineProblem(parent)} ` : ''}Differences show again when it is back. Or choose another parent`) }));
   else if (away.length > 0) note(root, 'warning', `${away.map((machine) => machine.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} offline. ${away.length === 1 ? 'Its' : 'Their'} differences show when ${away.length === 1 ? 'it is' : 'they are'} back.`);
-  else if (differences > 0) note(root, 'muted', 'Each Copy button says from which machine to which. Nothing changes until you click.');
-  else note(root, 'muted', 'Every machine matches the parent in what it follows. A new difference shows up here.');
 
   const bar = box(root, 'ss-toolbar');
   bar.dataset.focus = 'toolbar';
@@ -161,6 +148,28 @@ const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
       void app.act(() => app.client.parent(id), 'Could not change the parent', { tone: 'info', title: `${chosen.name} is the parent now`, body: 'Nothing was changed on any machine. The others are compared with it now.' });
     },
   }));
+  if (state.appConnections.length === 0) scope.hold(mountButton(bar, { label: 'Add a machine', variant: alone ? 'default' : 'outline', size: 'sm', onClick: () => app.go({ kind: 'add' }) }));
+  scope.hold(mountButton(bar, { label: 'History', variant: 'ghost', size: 'sm', onClick: () => app.go({ kind: 'history' }) }));
+  box(bar, 'ss-grow');
+  scope.hold(mountButton(bar, { label: 'Check now', variant: 'ghost', size: 'sm', onClick: () => void checkNow(app) }));
+};
+
+const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
+  const parent = state.machines.find((machine) => machine.id === state.parentId);
+  const alone = state.machines.length === 1;
+  const { differences, new: fresh } = state.counts;
+  const summary = box(root, 'ss-summary');
+  summary.dataset.focus = 'summary';
+  const headline = alone ? 'One machine so far' : !parent ? 'Choose the parent' : !parent.online ? 'The parent is offline' : differences === 0 ? 'No differences' : count(differences, 'difference');
+  const title = add(summary, h('h2', 'ss-count', headline));
+  if (fresh > 0) {
+    add(title, h('span', 'ss-count-new', ` · ${fresh} new`));
+    scope.hold(mountButton(summary, { label: 'Mark as seen', variant: 'outline', size: 'sm', onClick: () => void app.act(() => app.client.seen(), 'Could not mark them as seen') }));
+  }
+  if (parent?.online && !alone) note(root, 'muted', differences > 0 ? 'Each Copy button says from which machine to which. Nothing changes until you click.' : 'Every machine matches the parent in what it follows. A new difference shows up here.');
+
+  const bar = box(root, 'ss-toolbar');
+  bar.dataset.focus = 'settings-toolbar';
   if (!app.narrow()) {
     const all = scope.hold(mountSwitch(bar, {
       label: 'Show all settings',
@@ -181,8 +190,6 @@ const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
       void app.act(() => app.client.separateWindows(checked), 'Could not change how window types are shown');
     },
   }));
-  if (state.appConnections.length === 0) scope.hold(mountButton(bar, { label: 'Add a machine', variant: alone ? 'default' : 'outline', size: 'sm', onClick: () => app.go({ kind: 'add' }) }));
-  scope.hold(mountButton(bar, { label: 'History', variant: 'ghost', size: 'sm', onClick: () => app.go({ kind: 'history' }) }));
 };
 
 const hiddenText = (state: State): string => {
@@ -534,8 +541,29 @@ const cards = (root: HTMLElement, scope: Scope, state: State, app: App): void =>
 };
 
 export const renderOverview = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
-  top(root, scope, state, app);
+  shared(root, scope, state, app);
   renderMachineList(root, scope, state, app);
+  renderTabBar(root, scope, app);
+  const tab = currentTab();
+  if (tab !== 'settings') {
+    const summary = box(root, 'ss-summary');
+    summary.dataset.focus = 'summary';
+    add(summary, h('h2', 'ss-count', tabHeadline(tab) ?? ''));
+    const bar = box(root, 'ss-toolbar');
+    bar.dataset.focus = 'tab-toolbar';
+    const all = scope.hold(mountSwitch(bar, {
+      label: 'Show everything',
+      checked: ui.showAll,
+      onChange: (checked) => {
+        ui.showAll = checked;
+        all.update({ checked });
+        app.redraw();
+      },
+    }));
+    renderTab(root, scope, state, ui.showAll, app);
+    return;
+  }
+  top(root, scope, state, app);
   if (app.narrow()) cards(root, scope, state, app);
   else table(root, scope, state, app);
 };

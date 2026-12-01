@@ -111,6 +111,12 @@ const send = (res: ServerResponse, status: number, body: unknown): void => {
   res.end(JSON.stringify(body));
 };
 
+const extensionId = (body: Record<string, unknown>): string => {
+  const { extensionId: id } = body;
+  if (typeof id !== 'string' || !/^[\w.@-]{1,120}$/.test(id)) throw invalid('extensionId must name an extension.');
+  return id;
+};
+
 export const ROUTE_MS = 15_000;
 export const STILL_WORKING = 'Settings Sync is still working on an earlier step. Try again in a moment.';
 
@@ -174,11 +180,24 @@ export const createHandler = (options: { token: string; control: Control; peer: 
     'POST /machines/install': panel((body) => control.install(machineId(body, 'id'))),
     'POST /machines/take-over': panel((body) => control.takeOver(machineId(body, 'id'))),
     'POST /manage-here': panel(() => control.manageHere()),
+    'GET /tabs/extensions': { limit: 0, handle: () => bounded(control.tabs.extensions()) },
+    'GET /tabs/accounts': { limit: 0, handle: () => bounded(control.tabs.accounts()) },
+    'GET /tabs/harness': { limit: 0, handle: () => bounded(control.tabs.harness()) },
+    'POST /tabs/harness/diff': panel((body) => {
+      const { file } = body;
+      if (file !== 'claude' && file !== 'codex' && file !== 'opencode') throw invalid('file must be claude, codex or opencode.');
+      return control.tabs.diff(machineId(body, 'machineId'), file);
+    }),
+    'POST /extensions/copy': panel((body) => control.tabs.copy(extensionId(body), machineId(body, 'from'), machineId(body, 'to'))),
+    'POST /extensions/update': panel((body) => control.tabs.update(extensionId(body), machineId(body, 'to'))),
     [`POST ${PEER_PATHS.hello}`]: { limit: PEER_MAX_CHARS, handle: () => peer.hello() },
     [`POST ${PEER_PATHS.claim}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.claim(body) },
     [`POST ${PEER_PATHS.read}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.read(body) },
     [`POST ${PEER_PATHS.write}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.write(body) },
     [`POST ${PEER_PATHS.release}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.release(body) },
+    [`POST ${PEER_PATHS.tab}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.tab(body) },
+    [`POST ${PEER_PATHS.file}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.file(body) },
+    [`POST ${PEER_PATHS.pack}`]: { limit: PEER_MAX_CHARS, handle: (body) => peer.pack(body) },
   };
 
   const failure = (error: unknown): [number, Record<string, unknown>] => {

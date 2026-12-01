@@ -8,8 +8,12 @@ import type { Values } from './differences.ts';
 import { machineText } from './names.ts';
 import { LockError, PrefsMalformed, PrefsMissing, PrefsUnsupported, projectUnit, readPreferences, writeRows } from './prefs-file.ts';
 import type { PrefsDoc, RowWrite } from './prefs-file.ts';
+import type { FileAnswer, HostAccess, InventoryReader, PackAnswer } from './inventory.ts';
 
-export const PEER_PATHS = { hello: '/peer/hello', claim: '/peer/claim', read: '/peer/read', write: '/peer/write', release: '/peer/release' } as const;
+export const PEER_PATHS = { hello: '/peer/hello', claim: '/peer/claim', read: '/peer/read', write: '/peer/write', release: '/peer/release', tab: '/peer/tab', file: '/peer/file', pack: '/peer/pack' } as const;
+export const PEER_TABS = ['extensions', 'accounts', 'harness'] as const;
+export type PeerTab = (typeof PEER_TABS)[number];
+const TOOLS = ['claude', 'codex', 'opencode'] as const;
 export const PEER_MAX_ITEMS = 200;
 export const CLAIM_FILE = 'claim.json';
 export const RECEIVED_FILE = 'received.json';
@@ -40,7 +44,13 @@ export const projectRows = (doc: PrefsDoc): Values => Object.fromEntries(ROW_DEF
 
 const emptyDoc = (): PrefsDoc => ({ version: 1, fields: {} });
 
-export const createPeer = (options: { instanceDir: string; dataDir: string; version: string; instanceId: () => string; write?: typeof writeRows; now?: () => number; log: (message: string) => void }) => {
+const accessOf = (body: Record<string, unknown>): HostAccess | undefined => {
+  if (typeof body.bearer !== 'string' || body.bearer.length === 0 || body.bearer.length > 4096) return undefined;
+  if (body.serverId !== undefined && (typeof body.serverId !== 'string' || body.serverId.length > 200)) return undefined;
+  return { bearer: body.bearer, ...(typeof body.serverId === 'string' ? { serverId: body.serverId } : {}) };
+};
+
+export const createPeer = (options: { instanceDir: string; dataDir: string; version: string; instanceId: () => string; inventory?: InventoryReader; write?: typeof writeRows; now?: () => number; log: (message: string) => void }) => {
   const write = options.write ?? writeRows;
   const now = options.now ?? Date.now;
   const claimFile = path.join(options.dataDir, CLAIM_FILE);
@@ -195,6 +205,26 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
       const applied = answer.ok ? answer.results.filter((entry) => entry.result === 'applied').map((entry) => entry.rowId) : [];
       if (applied.length > 0) await noteReceived(applied, claim.controlName);
       return answer;
+    },
+    async tab(body: unknown): Promise<unknown> {
+      if (!(await authorized(body)) || !isRecord(body)) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      const inventory = options.inventory;
+      if (!inventory || typeof body.tab !== 'string' || !(PEER_TABS as readonly string[]).includes(body.tab)) return INVALID;
+      if (body.tab === 'harness') return inventory.harness();
+      const access = accessOf(body);
+      if (!access) return INVALID;
+      return body.tab === 'extensions' ? inventory.extensions(access) : inventory.accounts(access);
+    },
+    async file(body: unknown): Promise<FileAnswer | Refusal> {
+      if (!(await authorized(body)) || !isRecord(body)) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      if (!options.inventory || typeof body.file !== 'string' || !(TOOLS as readonly string[]).includes(body.file)) return INVALID;
+      return options.inventory.file(body.file as (typeof TOOLS)[number]);
+    },
+    async pack(body: unknown): Promise<PackAnswer | Refusal> {
+      if (!(await authorized(body)) || !isRecord(body)) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      const access = accessOf(body);
+      if (!options.inventory || !access || typeof body.id !== 'string' || !/^[\w.@-]{1,120}$/.test(body.id)) return INVALID;
+      return options.inventory.pack(access, body.id);
     },
     received: readReceived,
     async release(body: unknown): Promise<{ ok: true } | Refusal> {

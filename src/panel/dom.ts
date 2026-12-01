@@ -212,6 +212,32 @@ export const STYLE = `
   .ss-fulls { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem 0.75rem; }
   .ss-full-name { font-size: 0.75rem; color: var(--oc-muted); margin-bottom: 0.125rem; }
 
+  .ss-tabs { margin-top: 0.25rem; max-width: 100%; overflow-x: auto; }
+  .ss-tabs .oc-sdk-tabs { flex-wrap: nowrap; }
+  .ss-tab-content { gap: 0.875rem; }
+  .ss-tab-section { display: flex; flex-direction: column; gap: 0.125rem; margin-top: 0.5rem; }
+  .ss-tab-section-title { font-size: 0.875rem; font-weight: 600; }
+  .ss-tab-empty:empty { display: none; }
+  .ss-tool { display: flex; flex-direction: column; gap: 0.5rem; padding-top: 0.75rem; border-top: 1px solid color-mix(in srgb, var(--oc-border) 60%, transparent); }
+  .ss-tool:first-of-type { border-top: 0; padding-top: 0; }
+  .ss-compare td[data-state="different"], .ss-compare td[data-state="older"] { background: color-mix(in srgb, var(--oc-primary) 6%, transparent); }
+  .ss-compare td[data-state="missing"] { background: color-mix(in srgb, var(--oc-warning) 8%, transparent); }
+  .ss-compare .ss-name-label { white-space: normal; height: auto; overflow-wrap: anywhere; }
+  .ss-compare .ss-name-sub { display: block; }
+  .ss-cell-value { line-height: 1.5; overflow-wrap: anywhere; }
+  .ss-compare thead .ss-status { margin-top: 0.25rem; }
+  .ss-confirm { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.625rem 0.75rem; border-radius: 8px; background: color-mix(in srgb, var(--oc-info) 8%, transparent); }
+  .ss-page-wide { max-width: none; }
+  .ss-diff { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border: 1px solid color-mix(in srgb, var(--oc-border) 70%, transparent); border-radius: 8px; overflow: hidden; font: 0.75rem/1.5 var(--oc-mono, monospace); }
+  .ss-diff-one { grid-template-columns: minmax(0, 1fr); }
+  .ss-diff-head { padding: 0.375rem 0.625rem; font: 600 0.75rem/1.4 var(--oc-font, sans-serif); color: var(--oc-muted); background: color-mix(in srgb, var(--oc-fg) 4%, transparent); }
+  .ss-diff-line { min-height: 1.5em; padding: 0 0.625rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ss-diff-line[data-kind="removed"] { background: color-mix(in srgb, var(--oc-error) 12%, transparent); box-shadow: inset 3px 0 0 var(--oc-error); }
+  .ss-diff-line[data-kind="added"] { background: color-mix(in srgb, var(--oc-success) 14%, transparent); box-shadow: inset 3px 0 0 var(--oc-success); }
+  .ss-diff-line[data-kind="empty"] { background: color-mix(in srgb, var(--oc-fg) 3%, transparent); }
+  .ss-diff-line[data-hidden] { color: var(--oc-muted); font-style: italic; }
+  .ss-diff-gap { grid-column: 1 / -1; padding: 0.125rem 0.625rem; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-fg) 4%, transparent); font: 0.75rem/1.5 var(--oc-font, sans-serif); }
+
   .ss-bulk { position: sticky; bottom: 0.75rem; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.875rem; border-radius: 12px; background: var(--oc-elevated); color: var(--oc-elevated-fg); box-shadow: 0 0 0 1px var(--oc-sdk-float-edge, rgb(0 0 0 / 0.14)), 0 8px 20px -4px rgb(0 0 0 / 0.25); }
   .ss-bulk-count { flex: 1 1 auto; font-size: 0.8125rem; font-weight: 600; }
 

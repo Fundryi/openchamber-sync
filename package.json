@@ -1,6 +1,6 @@
 {
   "name": "openchamber-sync",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   "private": true,
   "type": "module",
@@ -54,6 +54,7 @@
     "@openchamber/web": "canary",
     "@types/node": "^26.6.11",
     "playwright": "^1.65.1",
+    "smol-toml": "^1.9.1",
     "typescript": "^7.0.2"
   }
 }

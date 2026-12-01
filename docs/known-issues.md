@@ -26,6 +26,15 @@ Found in review or testing, judged not to block version 1: none of them loses da
 - **OpenChamber without a password.** Set a password on every OpenChamber that other machines on your network can reach. Without one, anyone on that network can use that OpenChamber fully, Settings Sync and the machines it manages included.
 - **Plain HTTP.** Settings Sync uses the same connections as OpenChamber's Remote Instances. Over plain `http://` anyone who can watch your network can read them; use HTTPS, or only a network you trust. Machine settings in the panel say so for every machine reached over plain HTTP.
 
+## Extensions, accounts and coding tools
+
+- **Read through the machine's own OpenChamber.** Each machine's Settings Sync reads its extensions, accounts and providers from its own OpenChamber over loopback, with the connection the managing machine already uses for it. That connection is passed along for this call only and never stored there.
+- **Some account checks are not pure reads.** OpenChamber's own account and tracker status routes can refresh or settle a sign-in while they answer; Settings Sync calls the account lists and tracker status, the same as OpenChamber's settings screens do.
+- **Secret scrubber is a pattern check.** Every text in these tabs passes a scrubber (key prefixes, bearer values, URL user info and query, long random-looking strings). A secret with none of these marks, such as a short plain password in an agent or MCP name, would still show.
+- **ZIP copies have a size limit.** A ZIP-installed extension is copied as a ZIP of its installed folder through Settings Sync; above about 5 MB it is refused. Its saved data, logins and approvals of its own stay on the source machine.
+- **Git copies install the current state of the address.** A Git copy installs what the address (and its pinned branch or tag) holds now, which can be newer than the source machine's copy.
+- **Coding tools are compared, not copied.** Only the listed settings, plugin and marketplace names, MCP server names and the three global instruction files are read; nothing in these tools is ever written.
+
 ## Scratch harness (development only)
 
 - **Stop check edge cases.** On Linux, a process whose only link to the instance is an environment variable naming an already deleted scratch folder is not found; on Windows, the Linux branch does not recheck a Windows listener on the Linux instance's port. The normal run stops instances before deleting their folders, so this does not affect it.

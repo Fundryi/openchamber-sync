@@ -12,6 +12,8 @@ import { applyNotices, uniqueItems } from './model.ts';
 import type { ApplyReport } from './model.ts';
 import { renderManaged } from './managed.ts';
 import { renderOverview } from './overview.ts';
+import { currentTab, initTabs, renderFile } from './tabs.ts';
+import type { TabMemory } from './tabs.ts';
 import type { App, ApplyItem, ApplyResult, Said, Screen, State } from './types.ts';
 
 const POLL_MS = 5000;
@@ -31,7 +33,7 @@ const typing = (): boolean => {
 };
 const nameOf = (node: HTMLElement): string => (node.getAttribute('aria-label') ?? (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node.labels?.[0]?.textContent ?? node.name : node.textContent) ?? '').trim();
 
-export const startApp = (root: HTMLElement, request: Request): void => {
+export const startApp = (root: HTMLElement, request: Request, memory?: TabMemory): void => {
   add(document.head, h('style', undefined, STYLE));
   const client = createClient(request);
   const topRoot = box(root, 'ss-top');
@@ -190,7 +192,7 @@ export const startApp = (root: HTMLElement, request: Request): void => {
   const renderScreen = (force: boolean): void => {
     const shown = state ? current(state) : undefined;
     const quiet = state ? { ...state, received: state.managedBy ? state.received.map((entry) => ({ ...entry, at: minute(entry.at) })) : undefined, notices: undefined, machines: state.machines.map((machine) => ({ ...machine, lastReadAt: shown?.kind === 'machine' ? minute(machine.lastReadAt) : 0 })), history: shown?.kind === 'history' ? state.history : undefined } : undefined;
-    const sig = JSON.stringify(quiet ? [shown, narrow.matches, quiet, shown?.kind === 'overview' ? 0 : minute(Date.now())] : ['boot', failure]);
+    const sig = JSON.stringify(quiet ? [shown, currentTab(), narrow.matches, quiet, shown?.kind === 'overview' ? 0 : minute(Date.now())] : ['boot', failure]);
     screenRoot.inert = busy;
     if (!force && sig === screenSig) return;
     screenSig = sig;
@@ -207,6 +209,7 @@ export const startApp = (root: HTMLElement, request: Request): void => {
     else if (shown.kind === 'add') renderAdd(screenRoot, screenScope, state, app);
     else if (machine) renderMachine(screenRoot, screenScope, state, machine, app);
     else if (shown.kind === 'history') renderHistory(screenRoot, screenScope, state, app);
+    else if (shown.kind === 'file') renderFile(screenRoot, screenScope, state, shown, app);
     else renderOverview(screenRoot, screenScope, state, app);
     const scroller = screenRoot.querySelector('.ss-scroll');
     if (scroller) scroller.scrollLeft = sideways;
@@ -235,6 +238,7 @@ export const startApp = (root: HTMLElement, request: Request): void => {
     focus = next ? markOf(next) : undefined;
   }
 
+  initTabs(memory, () => render(true));
   render();
   void load();
   setInterval(() => void load(true), POLL_MS);

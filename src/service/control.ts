@@ -13,6 +13,9 @@ import type { RelayInfo } from './relay/crypto.ts';
 import { createRelays, RELAY_CONNECTING, RELAY_REFUSED, RELAY_UNAVAILABLE } from './relay/relays.ts';
 import type { Relays } from './relay/relays.ts';
 import type { Tunnel } from './relay/tunnel.ts';
+import type { InventoryReader } from './inventory.ts';
+import { createTabs } from './tabs.ts';
+import type { TabMachine } from './tabs.ts';
 import { newClaimKey, PEER_PATHS } from './peer.ts';
 import type { Hello, Peer, Received, WriteAnswer } from './peer.ts';
 import { BRIDGE_BODY_MAX, callBridge, OTHER_MACHINE, readDeviceLabel, readIdentity, revokeOwnDevice, installPackage } from './reader.ts';
@@ -106,6 +109,7 @@ export interface ControlDeps {
   signalMs?: { ready: number; changed: number };
   answerMs?: number;
   timeouts?: { health: number; bridge: number };
+  inventory?: InventoryReader;
   log: (message: string) => void;
 }
 
@@ -743,6 +747,7 @@ export const createControl = (deps: ControlDeps) => {
     }
     delete lastHashes[id];
     deps.availability.forget(id);
+    tabs?.forget(id);
   };
 
   const add = (input: { link: string; name?: string }): Promise<Answer> => exclusive(async () => {
@@ -1317,6 +1322,49 @@ export const createControl = (deps: ControlDeps) => {
     return answer();
   };
 
+  const tabMachines = (): TabMachine[] => data().machines.map((item): TabMachine => {
+    const local = isLocal(item);
+    const read = reads.get(item.id);
+    const ready = local || (read?.reachable === true && read.copy === 'ready');
+    let unavailable: string | undefined;
+    if (!ready) {
+      if (!read) unavailable = `${item.name} has not been read yet.`;
+      else if (!read.reachable) unavailable = read.failure?.error ?? `Cannot reach ${item.name}.`;
+      else if (read.copy === 'missing') unavailable = `Settings Sync is not installed on ${item.name}.`;
+      else if (read.copy === 'outdated') unavailable = `Settings Sync on ${item.name} needs an update to show this.`;
+      else if (read.copy === 'managedElsewhere') unavailable = `${item.name} is managed from ${read.managedBy ?? 'another machine'}.`;
+      else unavailable = read.failure?.error ?? `${item.name} cannot be read right now.`;
+    }
+    return { id: item.id, name: item.name, local, ready, ...(unavailable === undefined ? {} : { unavailable }), ...(item.serverId === undefined ? {} : { serverId: item.serverId }) };
+  });
+
+  const tabs = deps.inventory ? createTabs({
+    machines: tabMachines,
+    parentId: () => data().parentId,
+    inventory: deps.inventory,
+    localAccess: () => {
+      const local = connections.find((entry) => entry.key === LOCAL_KEY);
+      if (!local) return undefined;
+      const port = Number(new URL(local.url).port);
+      return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
+    },
+    remote: async (id, path, payload, timeoutMs) => {
+      const target = await targetOf(id);
+      if ('ok' in target) return { ok: false, text: target.error };
+      const key = await claimKeyOf(id);
+      if (key === undefined) return { ok: false, text: `${target.name} is managed from another machine.` };
+      const serverId = machine(id)?.serverId;
+      const answer = await callBridge(doFetch, target, peerRequest(path, { ...payload, key, bearer: target.bearer, ...(serverId === undefined ? {} : { serverId }) }), stopSignal.signal, timeoutMs);
+      return answer.ok ? { ok: true, body: answer.body } : { ok: false, text: answer.error };
+    },
+    target: targetOf,
+    fetch: doFetch,
+    now: deps.now,
+    log: deps.log,
+  }) : undefined;
+
+  const noTabs = { ok: false as const, code: 'unavailable', text: 'This part of Settings Sync is not available here.' };
+
   relays.onReady(() => {
     if (!stopping) void poll();
   });
@@ -1361,6 +1409,14 @@ export const createControl = (deps: ControlDeps) => {
     seen,
     refresh,
     setSeparate,
+    tabs: {
+      extensions: () => (tabs ? tabs.extensions() : Promise.resolve(noTabs)),
+      accounts: () => (tabs ? tabs.accounts() : Promise.resolve(noTabs)),
+      harness: () => (tabs ? tabs.harness() : Promise.resolve(noTabs)),
+      diff: (machineId: string, file: 'claude' | 'codex' | 'opencode') => (tabs ? tabs.diff(machineId, file) : Promise.resolve(noTabs)),
+      copy: (extensionId: string, from: string, to: string) => (tabs ? tabs.copy(extensionId, from, to) : Promise.resolve(noTabs)),
+      update: (extensionId: string, to: string) => (tabs ? tabs.update(extensionId, to) : Promise.resolve(noTabs)),
+    },
   };
 };
 

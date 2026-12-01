@@ -1,4 +1,5 @@
 import type { CategoryId } from '../shared/types.ts';
+import type { AccountsTab, CompareRow, DiffLine, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, HarnessTab, TabId, ToolBlock, ToolId } from '../shared/tabs.ts';
 import type { ApplyItem, ApplyResult, Copy, State } from './types.ts';
 import { readyOnly } from './model.ts';
 import { plainText } from './words.ts';
@@ -107,6 +108,25 @@ export const stateOf = (answer: unknown): State | undefined => {
   });
 };
 
+export type TabPayload = ExtensionsTab | AccountsTab | HarnessTab;
+
+const recordOf = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+const listOf = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isRecord) : []);
+const rowsOf = (value: unknown): CompareRow[] => listOf(value).filter((row) => typeof row.key === 'string' && isRecord(row.perMachine)).map((row) => ({ ...row, label: typeof row.label === 'string' ? row.label : String(row.key) }) as unknown as CompareRow);
+const sectionsOf = <S>(value: unknown): S[] => listOf(value).filter((section) => typeof section.id === 'string').map((section) => ({ ...section, label: typeof section.label === 'string' ? section.label : '', rows: rowsOf(section.rows) }) as unknown as S);
+
+export const tabOf = (tab: TabId, raw: Record<string, unknown>): TabPayload | undefined => {
+  const base = { ok: true as const, ...(typeof raw.parentId === 'string' ? { parentId: raw.parentId } : {}), machines: recordOf(raw.machines) as ExtensionsTab['machines'] };
+  if (tab === 'extensions' && Array.isArray(raw.extensions)) {
+    return { ...base, extensions: listOf(raw.extensions).filter((row) => typeof row.id === 'string' && isRecord(row.perMachine)).map((row) => ({ ...row, name: typeof row.name === 'string' ? row.name : String(row.id), self: row.self === true, actions: recordOf(row.actions) }) as unknown as ExtensionRow) };
+  }
+  if (tab === 'accounts' && Array.isArray(raw.sections)) return { ...base, sections: sectionsOf<AccountsTab['sections'][number]>(raw.sections) };
+  if (tab === 'harness' && Array.isArray(raw.tools)) {
+    return { ...base, tools: listOf(raw.tools).filter((tool) => typeof tool.id === 'string').map((tool) => ({ ...tool, label: typeof tool.label === 'string' ? tool.label : String(tool.id), perMachine: recordOf(tool.perMachine), sections: sectionsOf<ToolBlock['sections'][number]>(tool.sections) }) as unknown as ToolBlock) };
+  }
+  return undefined;
+};
+
 export const createClient = (request: Request) => {
   const call = async (method: 'GET' | 'POST', path: string, body?: unknown, invalid?: string): Promise<Result<Record<string, unknown>>> => {
     try {
@@ -154,6 +174,28 @@ export const createClient = (request: Request) => {
     keepDifferent: (machineId: string, rowId: string, on: boolean) => state('POST', '/keep-different', { machineId, rowId, on }),
     refresh: () => state('POST', '/refresh', {}),
     seen: () => state('POST', '/seen', {}),
+    tab: async (tab: TabId): Promise<Result<TabPayload>> => {
+      const answer = await call('GET', `/tabs/${tab}`);
+      if (!answer.ok) return answer;
+      const value = tabOf(tab, answer.value);
+      return value ? { ok: true, value } : { ok: false, code: 'badAnswer', message: BAD_ANSWER, lost: false };
+    },
+    harnessDiff: async (machineId: string, file: ToolId): Promise<Result<Extract<HarnessDiff, { ok: true }>>> => {
+      const answer = await call('POST', '/tabs/harness/diff', { machineId, file });
+      if (!answer.ok) return answer;
+      const raw = answer.value;
+      const side = (value: unknown, id: string): FileSide => {
+        const entry = recordOf(value);
+        return { machineId: typeof entry.machineId === 'string' ? entry.machineId : id, text: typeof entry.text === 'string' ? entry.text : null, tooLarge: entry.tooLarge === true };
+      };
+      const lines = listOf(raw.lines).filter((entry) => (entry.kind === 'same' || entry.kind === 'removed' || entry.kind === 'added') && typeof entry.text === 'string') as unknown as DiffLine[];
+      return { ok: true, value: { ok: true, file, parent: side(raw.parent, ''), machine: side(raw.machine, machineId), lines, truncated: raw.truncated === true } };
+    },
+    extension: async (route: 'copy' | 'update', body: { extensionId: string; from?: string; to: string }): Promise<Result<{ text: string }>> => {
+      const answer = await call('POST', `/extensions/${route}`, body);
+      if (!answer.ok) return answer;
+      return { ok: true, value: { text: textOf(answer.value.text) ?? '' } };
+    },
     separateWindows: (on: boolean) => state('POST', '/separate-windows', { on }),
     apply: async (items: readonly ApplyItem[]): Promise<Result<{ results: ApplyResult[]; state: State }>> => {
       const answer = await call('POST', '/apply', { items });

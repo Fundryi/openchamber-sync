@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { APPLY_MAX_BYTES, APPLY_MAX_ITEMS, applyBatches, createClient } from '../src/panel/client.ts';
+import { APPLY_MAX_BYTES, APPLY_MAX_ITEMS, applyBatches, createClient, tabOf } from '../src/panel/client.ts';
 import type { Request } from '../src/panel/client.ts';
 import { applyNotices, applyTo, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
 import { draft, leaveAdd, takeLink } from '../src/panel/draft.ts';
@@ -303,6 +303,29 @@ test('service reasons show setting labels or a plain fallback, never a raw key',
   const notices = applyNotices({ sent: [item], results: [{ rowId: 'uiFont', to: 'pc', result: 'failed', text: 'The value on Server cannot be copied: uiFont[0] is not one of inter.' }], unknown: [], unsent: [] }, state);
   const shown = JSON.stringify(notices);
   assert.ok(!shown.includes('uiFont') && shown.includes('it could not be copied'), shown);
+});
+
+test('tab answers keep only well-formed rows, and extension and diff refusals show the service sentence, never a code', async () => {
+  const extensions = tabOf('extensions', { ok: true, machines: { pc: { state: 'ready', at: 1 } }, extensions: [{ id: 'x', name: 'X', perMachine: { pc: null } }, { name: 'no id' }, 'junk', { id: 'y', perMachine: 'bad' }] });
+  assert.ok(extensions && 'extensions' in extensions);
+  assert.deepEqual(extensions.extensions.map((row) => [row.id, row.self, row.actions]), [['x', false, {}]]);
+  const harness = tabOf('harness', { ok: true, machines: {}, tools: [{ id: 'claude', sections: [{ id: 'instructions', rows: [{ key: 'file:claude', label: 'CLAUDE.md', file: 'claude', perMachine: {} }, { label: 'no key', perMachine: {} }] }] }] });
+  assert.ok(harness && 'tools' in harness);
+  assert.deepEqual(harness.tools[0]!.sections[0]!.rows.map((row) => row.key), ['file:claude']);
+  assert.equal(harness.tools[0]!.label, 'claude');
+  assert.equal(tabOf('accounts', { ok: true, machines: {}, tools: [] }), undefined);
+
+  const answering = (body: unknown): ReturnType<typeof createClient> => createClient(async () => ({ status: 200, body: JSON.stringify(body) }));
+  const refused = await answering({ ok: false, code: 'exists', text: 'Excalidraw is already on Server.' }).extension('copy', { extensionId: 'excalidraw', from: 'pc', to: 'server' });
+  assert.deepEqual(refused, { ok: false, code: 'exists', message: 'Excalidraw is already on Server.', lost: false });
+  const done = await answering({ ok: true, text: 'Installed Excalidraw on Server.' }).extension('copy', { extensionId: 'excalidraw', from: 'pc', to: 'server' });
+  assert.deepEqual(done, { ok: true, value: { text: 'Installed Excalidraw on Server.' } });
+  const diff = await answering({ ok: true, file: 'claude', parent: { machineId: 'pc', text: 'a', tooLarge: false }, machine: { machineId: 'server', text: null, tooLarge: false }, lines: [{ kind: 'removed', text: 'a' }, { kind: 'weird', text: 'b' }], truncated: false }).harnessDiff('server', 'claude');
+  assert.ok(diff.ok);
+  assert.deepEqual(diff.value.lines, [{ kind: 'removed', text: 'a' }]);
+  assert.equal(diff.value.machine.text, null);
+  const noParent = await answering({ ok: false, code: 'noParent', text: 'Choose the parent first.' }).harnessDiff('server', 'claude');
+  assert.ok(!noParent.ok && noParent.message === 'Choose the parent first.');
 });
 
 test('host and machine failures read as plain sentences, without error codes or HTTP statuses', async () => {
