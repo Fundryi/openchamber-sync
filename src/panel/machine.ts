@@ -5,7 +5,7 @@ import { keptBundles } from './model.ts';
 import { keepRows } from './overview.ts';
 import type { App, Machine, State } from './types.ts';
 import { FROM_REMOTE } from './client.ts';
-import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, viewsLabel, WHERE_DEVICES } from './words.ts';
+import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, STOP_CONFIRM, viewsLabel } from './words.ts';
 
 const ui: { id?: string; name: string; removing: boolean } = { name: '', removing: false };
 
@@ -83,12 +83,13 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
     note(page, 'muted', 'It is always in the list.');
     return;
   }
-  sectionTitle(page, 'Remove');
+  const fromRemote = machine.source === 'app';
+  sectionTitle(page, fromRemote ? 'Stop syncing' : 'Remove');
   const remove = box(page, 'ss-stack');
   remove.dataset.focus = 'remove';
   if (!ui.removing) {
     scope.hold(mountButton(box(remove, 'ss-actions'), {
-      label: 'Remove',
+      label: fromRemote ? `Stop syncing ${machine.name}` : 'Remove',
       variant: 'outline',
       onClick: () => {
         ui.removing = true;
@@ -97,13 +98,13 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
     }));
     return;
   }
-  note(remove, 'warning', `Takes ${machine.name} out of Settings Sync. Its settings stay as they are.`);
-  if (machine.source === 'app') note(remove, 'muted', `It stays in ${WHERE_DEVICES}, so you can add it again.`);
+  if (fromRemote) note(remove, 'warning', STOP_CONFIRM(machine.name));
+  else note(remove, 'warning', `Takes ${machine.name} out of Settings Sync. Its settings stay as they are.`);
   const confirm = box(remove, 'ss-actions');
   scope.hold(mountButton(confirm, {
-    label: 'Yes, remove',
+    label: fromRemote ? 'Yes, stop syncing' : 'Yes, remove',
     variant: 'destructive',
-    onClick: () => void app.act(() => app.client.remove(machine.id), 'Could not remove the machine', { tone: 'info', title: `Removed ${machine.name}`, body: 'Its settings were not changed.' }).then((done) => {
+    onClick: () => void app.act(() => app.client.remove(machine.id), fromRemote ? `Could not stop syncing ${machine.name}` : 'Could not remove the machine', fromRemote ? { tone: 'info', title: `Stopped syncing ${machine.name}`, body: 'Its settings were not changed.' } : { tone: 'info', title: `Removed ${machine.name}`, body: 'Its settings were not changed.' }).then((done) => {
       ui.removing = false;
       if (done) app.go({ kind: 'overview' });
       else app.redraw();

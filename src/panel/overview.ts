@@ -181,7 +181,7 @@ const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
       void app.act(() => app.client.separateWindows(checked), 'Could not change how window types are shown');
     },
   }));
-  scope.hold(mountButton(bar, { label: 'Add a machine', variant: alone ? 'default' : 'outline', size: 'sm', onClick: () => app.go({ kind: 'add' }) }));
+  if (state.appConnections.length === 0) scope.hold(mountButton(bar, { label: 'Add a machine', variant: alone ? 'default' : 'outline', size: 'sm', onClick: () => app.go({ kind: 'add' }) }));
   scope.hold(mountButton(bar, { label: 'History', variant: 'ghost', size: 'sm', onClick: () => app.go({ kind: 'history' }) }));
 };
 

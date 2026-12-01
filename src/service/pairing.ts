@@ -20,6 +20,8 @@ const DEFAULT_PRIORITY = 100;
 const CLIENT_LABEL = 'Settings Sync';
 
 const badLink = (why: string) => new TransportError('BadLink', `This is not a usable OpenChamber pairing link: ${why}.`);
+export const NOT_A_LINK = 'This is not a device link. On that machine, open Settings → Remote Instances → Add a device and copy the link it shows.';
+export const INCOMPLETE_LINK = 'This link is incomplete. On that machine, press Copy again and paste the whole link.';
 
 const stripNoise = (value: string): string => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, '');
 const trimNoise = (value: string): string => value.replace(/^[\s\p{Cc}\p{Cf}]+|[\s\p{Cc}\p{Cf}]+$/gu, '');
@@ -47,16 +49,22 @@ const isEcKey = (value: unknown): boolean => {
 export const parsePairingLink = (link: string): PairingLink => {
   const trimmed = trimNoise(String(link));
   if (!trimmed || trimmed.length > MAX_LINK_CHARS) throw badLink('empty or too long');
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new TransportError('BadLink', NOT_A_LINK);
+  }
+  if (url.protocol !== 'openchamber:' || url.hostname !== 'connect') throw new TransportError('BadLink', NOT_A_LINK);
+  if (url.searchParams.get('v') !== '2') throw badLink('wrong format or version');
+  const encoded = stripNoise(url.searchParams.get('p') ?? '');
+  if (!encoded || encoded.length > MAX_LINK_CHARS) throw new TransportError('BadLink', INCOMPLETE_LINK);
+  const decoded = Buffer.from(encoded, 'base64url').toString('utf8');
   let payload: Record<string, unknown>;
   try {
-    const url = new URL(trimmed);
-    if (url.protocol !== 'openchamber:' || url.hostname !== 'connect' || url.searchParams.get('v') !== '2') throw badLink('wrong format or version');
-    const encoded = stripNoise(url.searchParams.get('p') ?? '');
-    if (!encoded || encoded.length > MAX_LINK_CHARS) throw badLink('no payload');
-    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<string, unknown>;
-  } catch (error) {
-    if (error instanceof TransportError) throw error;
-    throw badLink('the payload cannot be read');
+    payload = JSON.parse(decoded) as Record<string, unknown>;
+  } catch {
+    throw new TransportError('BadLink', decoded.trimStart().startsWith('{') ? INCOMPLETE_LINK : NOT_A_LINK);
   }
   if (!payload || typeof payload !== 'object' || payload.v !== 2) throw badLink('wrong payload version');
   const pairingId = text(payload.pairingId);

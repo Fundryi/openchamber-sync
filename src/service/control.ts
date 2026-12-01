@@ -26,6 +26,7 @@ export const CHOOSE_PARENT = 'Choose a parent machine in Settings Sync.';
 export const NEEDS_ATTENTION = 'A machine needs attention. Open Settings Sync.';
 export const FROM_REMOTE_INSTANCES = 'Name and connection come from Settings → Remote Instances.';
 export const THIS_MACHINE_TEXT = 'This is the machine Settings Sync runs on. It cannot be removed.';
+export const RELAY_ONLY = (name: string): string => `${name} is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine.`;
 const SERVER_ID_MS = 5 * 60_000;
 const NOTICE_MS = 60 * 60_000;
 const LABEL_MS = 10 * 60_000;
@@ -68,6 +69,7 @@ export interface State {
   history: HistoryEntry[];
   notices: Notice[];
   appConnections: AppConnectionView[];
+  hiddenConnections: { key: string; name: string }[];
   received: Received[];
   separateWindows: boolean;
 }
@@ -214,6 +216,7 @@ export const createControl = (deps: ControlDeps) => {
     if (record.source === 'app') {
       const connection = connections.find((entry) => entry.key === record.appKey);
       if (!connection) return { ok: false, code: 'failed', error: `${record.name} is not in Settings → Remote Instances any more.` };
+      if (connection.relayOnly) return { ok: false, code: 'failed', error: RELAY_ONLY(connection.name) };
       ({ url, token: bearer } = connection);
       expected = connection.serverId ?? expected;
     } else {
@@ -221,6 +224,18 @@ export const createControl = (deps: ControlDeps) => {
       if (secret && 'ok' in secret) return secret;
       if (!secret) return { ok: false, code: 'unauthorized', error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
       ({ url, bearer } = secret);
+    }
+    if (expected === undefined && record.source === 'app') {
+      const identity = await identityOf(id, record.name, url);
+      if (!identity.ok) return identity;
+      runtimes.set(id, identity.runtime ?? 'web');
+      if (identity.serverId !== undefined && machine(id)) {
+        const learned = identity.serverId;
+        await deps.store.update((draft) => {
+          const entry = draft.machines.find((item) => item.id === id);
+          if (entry && entry.serverId === undefined) entry.serverId = learned;
+        });
+      }
     }
     if (expected !== undefined) {
       if (mismatched.has(id)) return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
@@ -400,7 +415,8 @@ export const createControl = (deps: ControlDeps) => {
       lastSeenAt: current.lastSeenAt,
       history: [...current.history],
       notices: notices(),
-      appConnections: connections.map((entry) => ({ key: entry.key, name: entry.name, added: current.machines.some((item) => item.appKey === entry.key) })),
+      appConnections: connections.map((entry) => ({ key: entry.key, name: entry.name, added: current.machines.some((item) => item.appKey === entry.key) || twinOf(entry) !== undefined })),
+      hiddenConnections: connections.filter((entry) => current.hiddenKeys.includes(entry.key) && !current.machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined).map((entry) => ({ key: entry.key, name: entry.name })),
       received: [...(await deps.peer.received().catch(() => []))].reverse(),
       separateWindows: current.separateWindows,
     };
@@ -526,9 +542,44 @@ export const createControl = (deps: ControlDeps) => {
     await syncCard();
   };
 
+  const revoking = new Set<string>();
+
+  const revokePending = async (id: string): Promise<void> => {
+    const record = machine(id);
+    if (!record?.pendingRevoke || revoking.has(id) || reads.get(id)?.reachable !== true) return;
+    revoking.add(id);
+    try {
+      const link = await linkTarget(record);
+      if (link !== undefined && 'ok' in link && link.code === 'unreachable') return;
+      if (link !== undefined) {
+        const result = 'ok' in link ? 'notOurs' : await revokeOwnDevice(doFetch, link.target, link.deviceId, stopSignal.signal);
+        if (result === 'failed') return;
+        if (result === 'notOurs') timedNotices.set(`revoke-${id}`, { at: deps.now(), tone: 'warning', text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
+      }
+      await deps.secrets.delete(secretNameOf(id)).catch((error: unknown) => deps.log(`deleting saved access: ${messageOf(error)}`));
+      await deps.store.update((draft) => {
+        const entry = draft.machines.find((item) => item.id === id);
+        if (entry) delete entry.pendingRevoke;
+      });
+    } finally {
+      revoking.delete(id);
+    }
+  };
+
   const readAll = async (ids?: readonly string[]): Promise<void> => {
-    await Promise.all((ids ?? data().machines.map((item) => item.id)).map(readOne));
+    const list = ids ?? data().machines.map((item) => item.id);
+    await Promise.all(list.map(readOne));
     await afterRead();
+    await Promise.all(list.map((id) => revokePending(id).catch((error: unknown) => deps.log(`removing the old device entry: ${messageOf(error)}`))));
+    const claims = list.filter((id) => machine(id)?.pendingClaim && reads.get(id)?.reachable === true);
+    for (const id of claims) {
+      await claimIfFree(id).catch((error: unknown) => deps.log(`claiming ${id}: ${messageOf(error)}`));
+      await deps.store.update((draft) => {
+        const entry = draft.machines.find((item) => item.id === id);
+        if (entry) delete entry.pendingClaim;
+      });
+    }
+    if (claims.length > 0) await Promise.all(claims.map(readOne));
   };
 
   const history = (draft: ControlData, text: string, fields: Omit<HistoryEntry, 'at' | 'text'>): void => {
@@ -541,12 +592,20 @@ export const createControl = (deps: ControlDeps) => {
   const unknownMachine = (): Answer => refusal('unknownMachine', 'That machine is not in the list any more.');
 
   const sameUrl = (a: string, b: string): boolean => {
+    const hostPort = (value: string): string => {
+      const url = new URL(value);
+      return `${url.hostname.toLowerCase()}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
+    };
+    if (!a || !b) return false;
     try {
-      return new URL(a).origin === new URL(b).origin;
+      return hostPort(a) === hostPort(b);
     } catch {
       return a === b;
     }
   };
+
+  const twinOf = (connection: AppConnection, serverId = connection.serverId): MachineRecord | undefined => data().machines.find((item) => item.appKey !== connection.key
+    && ((serverId !== undefined && item.serverId === serverId) || sameUrl(item.url, connection.url)));
 
   const claim = async (id: string, target: Target): Promise<{ ok: true } | { ok: false; text: string; managedBy?: string; ambiguous: boolean }> => {
     const current = await claimKeyOf(id);
@@ -590,10 +649,22 @@ export const createControl = (deps: ControlDeps) => {
     await deps.secrets.delete(claimNameOf(record.id)).catch(() => {});
   };
 
-  const revokeLink = async (record: MachineRecord): Promise<void> => {
+  const linkTarget = async (record: MachineRecord): Promise<{ target: Target; deviceId?: string } | Failure | undefined> => {
     const secret = await secretOf(secretNameOf(record.id), record.id);
-    const target = await targetOf(record.id);
-    const result = 'ok' in target ? 'failed' : await revokeOwnDevice(doFetch, target, secret && !('ok' in secret) ? secret.deviceId : undefined, stopSignal.signal);
+    if (secret && 'ok' in secret) return secret;
+    if (!secret) return undefined;
+    if (record.serverId !== undefined) {
+      const identity = await identityOf(record.id, record.name, secret.url);
+      if (!identity.ok) return identity;
+      if (identity.serverId !== record.serverId) return { ok: false, code: 'otherMachine', error: OTHER_MACHINE };
+    }
+    return { target: { id: record.id, name: record.name, url: secret.url, bearer: secret.bearer }, ...(secret.deviceId === undefined ? {} : { deviceId: secret.deviceId }) };
+  };
+
+  const revokeLink = async (record: MachineRecord): Promise<void> => {
+    const link = await linkTarget(record);
+    if (link === undefined) return;
+    const result = 'ok' in link ? 'failed' : await revokeOwnDevice(doFetch, link.target, link.deviceId, stopSignal.signal);
     if (result === 'notOurs') timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: 'warning', text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
     else if (result === 'failed') timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: 'warning', text: `Settings Sync could not remove its device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
     await deps.secrets.delete(secretNameOf(record.id)).catch((error: unknown) => deps.log(`deleting saved access: ${messageOf(error)}`));
@@ -680,7 +751,6 @@ export const createControl = (deps: ControlDeps) => {
   };
 
   const upgrade = async (record: MachineRecord, connection: AppConnection): Promise<void> => {
-    await revokeLink(record);
     await deps.store.update((draft) => {
       const entry = draft.machines.find((item) => item.id === record.id);
       if (!entry) return;
@@ -688,6 +758,8 @@ export const createControl = (deps: ControlDeps) => {
       entry.appKey = connection.key;
       entry.name = connection.name;
       entry.url = connection.url;
+      entry.pendingRevoke = true;
+      if (connection.serverId !== undefined) entry.serverId ??= connection.serverId;
       history(draft, `${record.name} now uses its connection from Settings → Remote Instances.`, { kind: 'machineRenamed', to: record.id });
     });
     mismatched.delete(record.id);
@@ -700,11 +772,18 @@ export const createControl = (deps: ControlDeps) => {
     if (!connection) return refusal('unknownConnection', 'That machine is not in Settings → Remote Instances any more.');
     const existing = data().machines.find((item) => item.appKey === key);
     if (existing) return refusal('alreadyAdded', `This machine is already in the list as ${existing.name}.`);
+    const known = twinOf(connection);
+    if (known?.source === 'link') {
+      await upgrade(known, connection);
+      await readAll([known.id]);
+      return answer();
+    }
+    if (known) return refusal('alreadyAdded', `This machine is already in the list as ${known.name}.`);
     const identity = await readIdentity(doFetch, { name: connection.name, url: connection.url }, stopSignal.signal, deps.timeouts?.health);
     if (!identity.ok) return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
     if (connection.serverId !== undefined && identity.serverId !== connection.serverId) return refusal('identityMismatch', `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
     const serverId = identity.serverId;
-    const twin = serverId === undefined ? undefined : data().machines.find((item) => item.serverId === serverId);
+    const twin = twinOf(connection, serverId);
     if (twin?.source === 'link') {
       await upgrade(twin, connection);
       await readAll([twin.id]);
@@ -728,7 +807,25 @@ export const createControl = (deps: ControlDeps) => {
     return answer();
   };
 
-  const addApp = (key: string): Promise<Answer> => exclusive(() => addAppInner(key));
+  const addApp = (key: string): Promise<Answer> => exclusive(async () => {
+    if (data().hiddenKeys.includes(key) && connections.some((entry) => entry.key === key)) return showInner(key);
+    const existing = data().machines.find((item) => item.appKey === key);
+    if (existing) return answer();
+    return addAppInner(key);
+  });
+
+  const showInner = async (key: string): Promise<Answer> => {
+    if (!connections.some((entry) => entry.key === key)) return refusal('unknownConnection', 'That machine is not in Settings → Remote Instances any more.');
+    await deps.store.update((draft) => {
+      draft.hiddenKeys = draft.hiddenKeys.filter((entry) => entry !== key);
+    });
+    await syncConnections();
+    const added = data().machines.find((item) => item.appKey === key);
+    if (added) await readAll([added.id]);
+    return answer();
+  };
+
+  const show = (key: string): Promise<Answer> => exclusive(() => showInner(key));
 
   const syncConnections = async (): Promise<void> => {
     if (!data().controlId) {
@@ -751,25 +848,44 @@ export const createControl = (deps: ControlDeps) => {
         }
       });
     }
+    for (const connection of connections) {
+      if (data().machines.some((item) => item.appKey === connection.key)) continue;
+      const known = twinOf(connection);
+      if (known?.source === 'link') await upgrade(known, connection);
+    }
     const links = data().machines.filter((item) => item.source === 'link' && item.serverId !== undefined);
     if (links.length > 0) {
-      for (const connection of connections.filter((entry) => !data().machines.some((item) => item.appKey === entry.key))) {
+      for (const connection of connections.filter((entry) => !data().machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined)) {
         const serverId = await serverIdOf(connection);
         if (serverId === undefined || (connection.serverId !== undefined && connection.serverId !== serverId)) continue;
         const record = links.find((item) => item.serverId === serverId && machine(item.id)?.source === 'link');
         if (record) await upgrade(record, connection);
       }
     }
-    const local = connections.find((entry) => entry.key === LOCAL_KEY);
-    if (local && !data().localOffered) {
-      if (data().machines.some((item) => item.appKey === LOCAL_KEY)) {
-        await deps.store.update((draft) => {
-          draft.localOffered = true;
-        });
-      } else {
-        const added = await addAppInner(LOCAL_KEY);
-        if (!added.ok) deps.log(`adding This PC: ${added.code}`);
-      }
+    const fresh = connections.filter((entry) => !data().hiddenKeys.includes(entry.key) && !data().machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined);
+    if (fresh.length > 0) {
+      const added: string[] = [];
+      await deps.store.update((draft) => {
+        for (const connection of fresh) {
+          if (draft.machines.some((item) => item.appKey === connection.key)) continue;
+          const id = deps.newId();
+          added.push(id);
+          draft.machines.push({
+            id,
+            name: connection.name,
+            url: connection.url,
+            ...(connection.serverId ? { serverId: connection.serverId } : {}),
+            addedAt: deps.now(),
+            source: 'app',
+            appKey: connection.key,
+            ...(connection.key === LOCAL_KEY ? {} : { pendingClaim: true }),
+          });
+          draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
+          if (connection.key === LOCAL_KEY) draft.localOffered = true;
+          history(draft, `Added ${connection.name}.`, { kind: 'machineAdded', to: id });
+        }
+      });
+      for (const id of added) deps.log(`added ${id} from Remote Instances`);
     }
   };
 
@@ -778,8 +894,14 @@ export const createControl = (deps: ControlDeps) => {
     if (!record) return unknownMachine();
     if (isThisMachine(record)) return refusal('thisMachine', THIS_MACHINE_TEXT);
     await release(record);
-    if (record.source === 'link') await revokeLink(record);
+    if (record.source === 'link' || record.pendingRevoke) await revokeLink(record);
     await removeRecord(record);
+    if (record.source === 'app' && record.appKey !== undefined) {
+      const key = record.appKey;
+      await deps.store.update((draft) => {
+        if (!draft.hiddenKeys.includes(key)) draft.hiddenKeys.push(key);
+      });
+    }
     forget(id);
     await afterRead();
     return answer();
@@ -1150,6 +1272,7 @@ export const createControl = (deps: ControlDeps) => {
     status: async () => statusRows(await state()),
     add,
     addApp,
+    show,
     remove,
     rename,
     install,

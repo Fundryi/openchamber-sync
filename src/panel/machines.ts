@@ -3,7 +3,7 @@ import { add, box, h, note, sectionTitle } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { columns } from './model.ts';
 import type { App, Machine, State } from './types.ts';
-import { INSTALL_CONFIRM, machineProblem } from './words.ts';
+import { FROM_REMOTE_LINE, INSTALL_CONFIRM, machineProblem } from './words.ts';
 
 const ui: { confirming?: string } = {};
 
@@ -94,4 +94,18 @@ export const renderMachineList = (root: HTMLElement, scope: Scope, state: State,
     named(action, `Settings for ${machine.name}`);
     copyLine(item, scope, machine, app);
   }
+  if (state.appConnections.length === 0) return;
+  for (const hidden of state.hiddenConnections) {
+    const line = box(section, 'ss-hidden-line');
+    line.dataset.focus = `hidden|${hidden.key}`;
+    add(line, h('span', 'ss-row-sub', `Not synced: ${hidden.name} ·`));
+    scope.hold(mountButton(line, {
+      label: 'Sync again',
+      variant: 'ghost',
+      size: 'sm',
+      onClick: () => void app.act(() => app.client.show(hidden.key, hidden.name), `Could not sync ${hidden.name} again`, { tone: 'success', title: `${hidden.name} is synced again` }),
+    }));
+    named(line, `Sync ${hidden.name} again`);
+  }
+  note(section, 'muted', FROM_REMOTE_LINE);
 };

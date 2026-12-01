@@ -251,7 +251,7 @@ var directUrl = (value) => {
     return;
   }
 };
-var nameFor = (label, url) => machineText(text(label).slice(0, 60), false) ?? machineText(new URL(url).hostname.slice(0, 60), false) ?? "Machine";
+var nameFor = (label, url) => machineText(text(label).slice(0, 60), false) ?? (url ? machineText(new URL(url).hostname.slice(0, 60), false) : undefined) ?? "Machine";
 var parseAppConnections = (root) => {
   if (!isRecord(root))
     return [];
@@ -268,9 +268,13 @@ var parseAppConnections = (root) => {
     const key = text(host.id);
     const token = text(host.clientToken);
     const url = directUrl(host.apiUrl) ?? directUrl(host.url);
-    if (!KEY.test(key) || key === LOCAL_KEY || !token || !url || connections.some((known) => known.key === key))
-      continue;
     const serverId = isRecord(host.relay) ? text(host.relay.serverId) : "";
+    if (!KEY.test(key) || key === LOCAL_KEY || !token || !url && !serverId || connections.some((known) => known.key === key))
+      continue;
+    if (!url) {
+      connections.push({ key, name: nameFor(host.label, undefined), url: "", token, serverId, relayOnly: true });
+      continue;
+    }
     connections.push({ key, name: nameFor(host.label, url), url, token, ...serverId ? { serverId } : {} });
   }
   return connections;
@@ -1440,6 +1444,8 @@ var REDEEM_TIMEOUT_MS = 6000;
 var DEFAULT_PRIORITY = 100;
 var CLIENT_LABEL = "Settings Sync";
 var badLink = (why) => new TransportError("BadLink", `This is not a usable OpenChamber pairing link: ${why}.`);
+var NOT_A_LINK = "This is not a device link. On that machine, open Settings → Remote Instances → Add a device and copy the link it shows.";
+var INCOMPLETE_LINK = "This link is incomplete. On that machine, press Copy again and paste the whole link.";
 var stripNoise = (value) => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, "");
 var trimNoise = (value) => value.replace(/^[\s\p{Cc}\p{Cf}]+|[\s\p{Cc}\p{Cf}]+$/gu, "");
 var normalizeUrl = (value, protocols) => {
@@ -1466,19 +1472,25 @@ var parsePairingLink = (link) => {
   const trimmed = trimNoise(String(link));
   if (!trimmed || trimmed.length > MAX_LINK_CHARS)
     throw badLink("empty or too long");
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new TransportError("BadLink", NOT_A_LINK);
+  }
+  if (url.protocol !== "openchamber:" || url.hostname !== "connect")
+    throw new TransportError("BadLink", NOT_A_LINK);
+  if (url.searchParams.get("v") !== "2")
+    throw badLink("wrong format or version");
+  const encoded = stripNoise(url.searchParams.get("p") ?? "");
+  if (!encoded || encoded.length > MAX_LINK_CHARS)
+    throw new TransportError("BadLink", INCOMPLETE_LINK);
+  const decoded = Buffer.from(encoded, "base64url").toString("utf8");
   let payload;
   try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "openchamber:" || url.hostname !== "connect" || url.searchParams.get("v") !== "2")
-      throw badLink("wrong format or version");
-    const encoded = stripNoise(url.searchParams.get("p") ?? "");
-    if (!encoded || encoded.length > MAX_LINK_CHARS)
-      throw badLink("no payload");
-    payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-  } catch (error) {
-    if (error instanceof TransportError)
-      throw error;
-    throw badLink("the payload cannot be read");
+    payload = JSON.parse(decoded);
+  } catch {
+    throw new TransportError("BadLink", decoded.trimStart().startsWith("{") ? INCOMPLETE_LINK : NOT_A_LINK);
   }
   if (!payload || typeof payload !== "object" || payload.v !== 2)
     throw badLink("wrong payload version");
@@ -2743,6 +2755,7 @@ var CHOOSE_PARENT = "Choose a parent machine in Settings Sync.";
 var NEEDS_ATTENTION = "A machine needs attention. Open Settings Sync.";
 var FROM_REMOTE_INSTANCES = "Name and connection come from Settings → Remote Instances.";
 var THIS_MACHINE_TEXT = "This is the machine Settings Sync runs on. It cannot be removed.";
+var RELAY_ONLY = (name) => `${name} is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine.`;
 var SERVER_ID_MS = 5 * 60000;
 var NOTICE_MS = 60 * 60000;
 var LABEL_MS = 10 * 60000;
@@ -2862,6 +2875,8 @@ var createControl = (deps) => {
       const connection = connections.find((entry) => entry.key === record.appKey);
       if (!connection)
         return { ok: false, code: "failed", error: `${record.name} is not in Settings → Remote Instances any more.` };
+      if (connection.relayOnly)
+        return { ok: false, code: "failed", error: RELAY_ONLY(connection.name) };
       ({ url, token: bearer } = connection);
       expected = connection.serverId ?? expected;
     } else {
@@ -2871,6 +2886,20 @@ var createControl = (deps) => {
       if (!secret)
         return { ok: false, code: "unauthorized", error: `The saved access for ${record.name} is missing. Remove it and add it again with a new device link.` };
       ({ url, bearer } = secret);
+    }
+    if (expected === undefined && record.source === "app") {
+      const identity = await identityOf(id, record.name, url);
+      if (!identity.ok)
+        return identity;
+      runtimes.set(id, identity.runtime ?? "web");
+      if (identity.serverId !== undefined && machine(id)) {
+        const learned = identity.serverId;
+        await deps.store.update((draft) => {
+          const entry = draft.machines.find((item) => item.id === id);
+          if (entry && entry.serverId === undefined)
+            entry.serverId = learned;
+        });
+      }
     }
     if (expected !== undefined) {
       if (mismatched.has(id))
@@ -3062,7 +3091,8 @@ var createControl = (deps) => {
       lastSeenAt: current.lastSeenAt,
       history: [...current.history],
       notices: notices(),
-      appConnections: connections.map((entry) => ({ key: entry.key, name: entry.name, added: current.machines.some((item) => item.appKey === entry.key) })),
+      appConnections: connections.map((entry) => ({ key: entry.key, name: entry.name, added: current.machines.some((item) => item.appKey === entry.key) || twinOf(entry) !== undefined })),
+      hiddenConnections: connections.filter((entry) => current.hiddenKeys.includes(entry.key) && !current.machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined).map((entry) => ({ key: entry.key, name: entry.name })),
       received: [...await deps.peer.received().catch(() => [])].reverse(),
       separateWindows: current.separateWindows
     };
@@ -3204,9 +3234,49 @@ var createControl = (deps) => {
     await persistFirstSeen(result.firstSeen);
     await syncCard();
   };
+  const revoking = new Set;
+  const revokePending = async (id) => {
+    const record = machine(id);
+    if (!record?.pendingRevoke || revoking.has(id) || reads.get(id)?.reachable !== true)
+      return;
+    revoking.add(id);
+    try {
+      const link = await linkTarget(record);
+      if (link !== undefined && "ok" in link && link.code === "unreachable")
+        return;
+      if (link !== undefined) {
+        const result = "ok" in link ? "notOurs" : await revokeOwnDevice(doFetch, link.target, link.deviceId, stopSignal.signal);
+        if (result === "failed")
+          return;
+        if (result === "notOurs")
+          timedNotices.set(`revoke-${id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
+      }
+      await deps.secrets.delete(secretNameOf(id)).catch((error) => deps.log(`deleting saved access: ${messageOf(error)}`));
+      await deps.store.update((draft) => {
+        const entry = draft.machines.find((item) => item.id === id);
+        if (entry)
+          delete entry.pendingRevoke;
+      });
+    } finally {
+      revoking.delete(id);
+    }
+  };
   const readAll = async (ids) => {
-    await Promise.all((ids ?? data().machines.map((item) => item.id)).map(readOne));
+    const list = ids ?? data().machines.map((item) => item.id);
+    await Promise.all(list.map(readOne));
     await afterRead();
+    await Promise.all(list.map((id) => revokePending(id).catch((error) => deps.log(`removing the old device entry: ${messageOf(error)}`))));
+    const claims = list.filter((id) => machine(id)?.pendingClaim && reads.get(id)?.reachable === true);
+    for (const id of claims) {
+      await claimIfFree(id).catch((error) => deps.log(`claiming ${id}: ${messageOf(error)}`));
+      await deps.store.update((draft) => {
+        const entry = draft.machines.find((item) => item.id === id);
+        if (entry)
+          delete entry.pendingClaim;
+      });
+    }
+    if (claims.length > 0)
+      await Promise.all(claims.map(readOne));
   };
   const history = (draft, text, fields) => {
     draft.history.push({ at: deps.now(), text, ...fields });
@@ -3216,12 +3286,19 @@ var createControl = (deps) => {
   const targetCode = (failure, fallback) => failure.code === "otherMachine" ? "identityMismatch" : failure.code === "failed" ? fallback : failure.code;
   const unknownMachine = () => refusal("unknownMachine", "That machine is not in the list any more.");
   const sameUrl = (a, b) => {
+    const hostPort = (value) => {
+      const url = new URL(value);
+      return `${url.hostname.toLowerCase()}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
+    };
+    if (!a || !b)
+      return false;
     try {
-      return new URL(a).origin === new URL(b).origin;
+      return hostPort(a) === hostPort(b);
     } catch {
       return a === b;
     }
   };
+  const twinOf = (connection, serverId = connection.serverId) => data().machines.find((item) => item.appKey !== connection.key && (serverId !== undefined && item.serverId === serverId || sameUrl(item.url, connection.url)));
   const claim = async (id, target) => {
     const current = await claimKeyOf(id);
     const key = current ?? newKey();
@@ -3273,10 +3350,26 @@ var createControl = (deps) => {
     }
     await deps.secrets.delete(claimNameOf(record.id)).catch(() => {});
   };
-  const revokeLink = async (record) => {
+  const linkTarget = async (record) => {
     const secret = await secretOf(secretNameOf(record.id), record.id);
-    const target = await targetOf(record.id);
-    const result = "ok" in target ? "failed" : await revokeOwnDevice(doFetch, target, secret && !("ok" in secret) ? secret.deviceId : undefined, stopSignal.signal);
+    if (secret && "ok" in secret)
+      return secret;
+    if (!secret)
+      return;
+    if (record.serverId !== undefined) {
+      const identity = await identityOf(record.id, record.name, secret.url);
+      if (!identity.ok)
+        return identity;
+      if (identity.serverId !== record.serverId)
+        return { ok: false, code: "otherMachine", error: OTHER_MACHINE };
+    }
+    return { target: { id: record.id, name: record.name, url: secret.url, bearer: secret.bearer }, ...secret.deviceId === undefined ? {} : { deviceId: secret.deviceId } };
+  };
+  const revokeLink = async (record) => {
+    const link = await linkTarget(record);
+    if (link === undefined)
+      return;
+    const result = "ok" in link ? "failed" : await revokeOwnDevice(doFetch, link.target, link.deviceId, stopSignal.signal);
     if (result === "notOurs")
       timedNotices.set(`revoke-${record.id}`, { at: deps.now(), tone: "warning", text: `Settings Sync left its old device entry on ${record.name}. Remove "Settings Sync" under Settings → Remote Instances on that machine.` });
     else if (result === "failed")
@@ -3374,7 +3467,6 @@ var createControl = (deps) => {
     return identity.serverId;
   };
   const upgrade = async (record, connection) => {
-    await revokeLink(record);
     await deps.store.update((draft) => {
       const entry = draft.machines.find((item) => item.id === record.id);
       if (!entry)
@@ -3383,6 +3475,9 @@ var createControl = (deps) => {
       entry.appKey = connection.key;
       entry.name = connection.name;
       entry.url = connection.url;
+      entry.pendingRevoke = true;
+      if (connection.serverId !== undefined)
+        entry.serverId ??= connection.serverId;
       history(draft, `${record.name} now uses its connection from Settings → Remote Instances.`, { kind: "machineRenamed", to: record.id });
     });
     mismatched.delete(record.id);
@@ -3396,13 +3491,21 @@ var createControl = (deps) => {
     const existing = data().machines.find((item) => item.appKey === key);
     if (existing)
       return refusal("alreadyAdded", `This machine is already in the list as ${existing.name}.`);
+    const known = twinOf(connection);
+    if (known?.source === "link") {
+      await upgrade(known, connection);
+      await readAll([known.id]);
+      return answer();
+    }
+    if (known)
+      return refusal("alreadyAdded", `This machine is already in the list as ${known.name}.`);
     const identity = await readIdentity(doFetch, { name: connection.name, url: connection.url }, stopSignal.signal, deps.timeouts?.health);
     if (!identity.ok)
       return refusal("unreachable", `${connection.name} does not answer. Check that it is on and reachable from here.`);
     if (connection.serverId !== undefined && identity.serverId !== connection.serverId)
       return refusal("identityMismatch", `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
     const serverId = identity.serverId;
-    const twin = serverId === undefined ? undefined : data().machines.find((item) => item.serverId === serverId);
+    const twin = twinOf(connection, serverId);
     if (twin?.source === "link") {
       await upgrade(twin, connection);
       await readAll([twin.id]);
@@ -3430,7 +3533,27 @@ var createControl = (deps) => {
     await readAll([id]);
     return answer();
   };
-  const addApp = (key) => exclusive(() => addAppInner(key));
+  const addApp = (key) => exclusive(async () => {
+    if (data().hiddenKeys.includes(key) && connections.some((entry) => entry.key === key))
+      return showInner(key);
+    const existing = data().machines.find((item) => item.appKey === key);
+    if (existing)
+      return answer();
+    return addAppInner(key);
+  });
+  const showInner = async (key) => {
+    if (!connections.some((entry) => entry.key === key))
+      return refusal("unknownConnection", "That machine is not in Settings → Remote Instances any more.");
+    await deps.store.update((draft) => {
+      draft.hiddenKeys = draft.hiddenKeys.filter((entry) => entry !== key);
+    });
+    await syncConnections();
+    const added = data().machines.find((item) => item.appKey === key);
+    if (added)
+      await readAll([added.id]);
+    return answer();
+  };
+  const show = (key) => exclusive(() => showInner(key));
   const syncConnections = async () => {
     if (!data().controlId) {
       await deps.store.update((draft) => {
@@ -3453,9 +3576,16 @@ var createControl = (deps) => {
         }
       });
     }
+    for (const connection of connections) {
+      if (data().machines.some((item) => item.appKey === connection.key))
+        continue;
+      const known = twinOf(connection);
+      if (known?.source === "link")
+        await upgrade(known, connection);
+    }
     const links = data().machines.filter((item) => item.source === "link" && item.serverId !== undefined);
     if (links.length > 0) {
-      for (const connection of connections.filter((entry) => !data().machines.some((item) => item.appKey === entry.key))) {
+      for (const connection of connections.filter((entry) => !data().machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined)) {
         const serverId = await serverIdOf(connection);
         if (serverId === undefined || connection.serverId !== undefined && connection.serverId !== serverId)
           continue;
@@ -3464,17 +3594,33 @@ var createControl = (deps) => {
           await upgrade(record, connection);
       }
     }
-    const local = connections.find((entry) => entry.key === LOCAL_KEY);
-    if (local && !data().localOffered) {
-      if (data().machines.some((item) => item.appKey === LOCAL_KEY)) {
-        await deps.store.update((draft) => {
-          draft.localOffered = true;
-        });
-      } else {
-        const added = await addAppInner(LOCAL_KEY);
-        if (!added.ok)
-          deps.log(`adding This PC: ${added.code}`);
-      }
+    const fresh = connections.filter((entry) => !data().hiddenKeys.includes(entry.key) && !data().machines.some((item) => item.appKey === entry.key) && twinOf(entry) === undefined);
+    if (fresh.length > 0) {
+      const added = [];
+      await deps.store.update((draft) => {
+        for (const connection of fresh) {
+          if (draft.machines.some((item) => item.appKey === connection.key))
+            continue;
+          const id = deps.newId();
+          added.push(id);
+          draft.machines.push({
+            id,
+            name: connection.name,
+            url: connection.url,
+            ...connection.serverId ? { serverId: connection.serverId } : {},
+            addedAt: deps.now(),
+            source: "app",
+            appKey: connection.key,
+            ...connection.key === LOCAL_KEY ? {} : { pendingClaim: true }
+          });
+          draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
+          if (connection.key === LOCAL_KEY)
+            draft.localOffered = true;
+          history(draft, `Added ${connection.name}.`, { kind: "machineAdded", to: id });
+        }
+      });
+      for (const id of added)
+        deps.log(`added ${id} from Remote Instances`);
     }
   };
   const remove = (id) => exclusive(async () => {
@@ -3484,9 +3630,16 @@ var createControl = (deps) => {
     if (isThisMachine(record))
       return refusal("thisMachine", THIS_MACHINE_TEXT);
     await release(record);
-    if (record.source === "link")
+    if (record.source === "link" || record.pendingRevoke)
       await revokeLink(record);
     await removeRecord(record);
+    if (record.source === "app" && record.appKey !== undefined) {
+      const key = record.appKey;
+      await deps.store.update((draft) => {
+        if (!draft.hiddenKeys.includes(key))
+          draft.hiddenKeys.push(key);
+      });
+    }
     forget(id);
     await afterRead();
     return answer();
@@ -3883,6 +4036,7 @@ var createControl = (deps) => {
     status: async () => statusRows(await state()),
     add,
     addApp,
+    show,
     remove,
     rename,
     install,
@@ -4004,7 +4158,7 @@ var HASH = /^[0-9a-f]{64}$/;
 var APP_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 var CHANGED_ON = new Set(["parent", "machine", "unknown"]);
 var HISTORY_KINDS = new Set(["applied", "didNotStick", "parent", "follow", "keepDifferent", "machineAdded", "machineRemoved", "machineRenamed"]);
-var emptyData = () => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false });
+var emptyData = () => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false, hiddenKeys: [] });
 var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var isTime = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 var entries = (value) => isRecord6(value) ? Object.entries(value) : [];
@@ -4022,15 +4176,17 @@ var sanitize = (raw) => {
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== "string" || !isTime(item.addedAt))
       continue;
-    let url;
-    try {
-      url = new URL(item.url);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:")
-      continue;
     const app = item.source === "app";
+    if (!(app && item.url === "")) {
+      let url;
+      try {
+        url = new URL(item.url);
+      } catch {
+        continue;
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:")
+        continue;
+    }
     if (app && (typeof item.appKey !== "string" || !APP_KEY.test(item.appKey) || data.machines.some((machine) => machine.appKey === item.appKey)))
       continue;
     data.machines.push({
@@ -4038,6 +4194,8 @@ var sanitize = (raw) => {
       name,
       url: item.url,
       ...typeof item.serverId === "string" && item.serverId ? { serverId: item.serverId } : {},
+      ...item.pendingRevoke === true ? { pendingRevoke: true } : {},
+      ...item.pendingClaim === true ? { pendingClaim: true } : {},
       addedAt: item.addedAt,
       source: app ? "app" : "link",
       ...app ? { appKey: item.appKey } : {}
@@ -4072,6 +4230,7 @@ var sanitize = (raw) => {
     data.lastSeenAt = raw.lastSeenAt;
   data.localOffered = raw.localOffered === true;
   data.separateWindows = raw.separateWindows === true;
+  data.hiddenKeys = Array.isArray(raw.hiddenKeys) ? [...new Set(raw.hiddenKeys.filter((key) => typeof key === "string" && APP_KEY.test(key) && key !== "local"))].slice(0, 200) : [];
   if (typeof raw.controlId === "string" && MACHINE_ID.test(raw.controlId))
     data.controlId = raw.controlId;
   for (const item of Array.isArray(raw.history) ? raw.history.slice(-HISTORY_KEPT) : []) {
@@ -4295,6 +4454,12 @@ var createHandler = (options) => {
         throw invalid("key must name a connection from Remote Instances.");
       return control.addApp(key);
     }),
+    "POST /machines/show": panel((body) => {
+      const { key } = body;
+      if (typeof key !== "string" || key.length === 0 || key.length > 128)
+        throw invalid("key must name a connection from Remote Instances.");
+      return control.show(key);
+    }),
     "POST /machines/remove": panel((body) => control.remove(machineId(body, "id"))),
     "POST /machines/rename": panel((body) => control.rename(machineId(body, "id"), name(body.name))),
     "POST /parent": panel((body) => control.setParent(machineId(body, "id"))),
@@ -4375,7 +4540,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.5.0",
+  version: "0.6.0",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",

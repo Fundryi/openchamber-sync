@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { machineText } from './names.ts';
 
-export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string }
+export interface AppConnection { key: string; name: string; url: string; token: string; serverId?: string; relayOnly?: true }
 
 export const LOCAL_KEY = 'local';
 export const LOCAL_NAME = 'This PC';
@@ -27,7 +27,7 @@ const directUrl = (value: unknown): string | undefined => {
   }
 };
 
-const nameFor = (label: unknown, url: string): string => machineText(text(label).slice(0, 60), false) ?? machineText(new URL(url).hostname.slice(0, 60), false) ?? 'Machine';
+const nameFor = (label: unknown, url: string | undefined): string => machineText(text(label).slice(0, 60), false) ?? (url ? machineText(new URL(url).hostname.slice(0, 60), false) : undefined) ?? 'Machine';
 
 export const parseAppConnections = (root: unknown): AppConnection[] => {
   if (!isRecord(root)) return [];
@@ -43,8 +43,12 @@ export const parseAppConnections = (root: unknown): AppConnection[] => {
     const key = text(host.id);
     const token = text(host.clientToken);
     const url = directUrl(host.apiUrl) ?? directUrl(host.url);
-    if (!KEY.test(key) || key === LOCAL_KEY || !token || !url || connections.some((known) => known.key === key)) continue;
     const serverId = isRecord(host.relay) ? text(host.relay.serverId) : '';
+    if (!KEY.test(key) || key === LOCAL_KEY || !token || (!url && !serverId) || connections.some((known) => known.key === key)) continue;
+    if (!url) {
+      connections.push({ key, name: nameFor(host.label, undefined), url: '', token, serverId, relayOnly: true });
+      continue;
+    }
     connections.push({ key, name: nameFor(host.label, url), url, token, ...(serverId ? { serverId } : {}) });
   }
   return connections;

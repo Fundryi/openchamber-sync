@@ -454,6 +454,7 @@ interface Remote {
   hang?: boolean;
   hits?: string[];
   slowGit?: number;
+  otherTokens?: string[];
 }
 
 const eventStream = (target: Remote, signal?: AbortSignal): Response => {
@@ -511,7 +512,7 @@ const world = async (t: TestContext) => {
       }
       return Response.json({ status: 'ok', serverId: target.serverId });
     }
-    if (auth !== target.token) return new Response('{}', { status: 401 });
+    if (auth !== target.token && !target.otherTokens?.includes(auth ?? '')) return new Response('{}', { status: 401 });
     if (url.pathname === '/api/config/settings') return Response.json({ error: 'settings API must not be used' }, { status: 500 });
     if (url.pathname === BRIDGE_PATH) {
       const peek = JSON.parse(String(init?.body)) as { path?: string };
@@ -680,9 +681,10 @@ test('This PC is read in-process; a machine without Settings Sync shows missing 
   ] });
   await c.control.start();
   let state = await c.control.state();
-  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.thisMachine, machine.copy, machine.online]), [['This PC', true, 'ready', true]]);
+  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.thisMachine, machine.copy, machine.online]), [['This PC', true, 'ready', true], ['Server', false, 'missing', true]]);
   assert.deepEqual(await c.control.install(state.machines[0]!.id), { ok: false, code: 'thisMachine', text: 'Settings Sync already runs on this machine.' });
   state = ok(await c.control.addApp('srv'));
+  assert.equal(state.machines.length, 2);
   const server = state.machines.find((machine) => machine.name === 'Server')!;
   assert.deepEqual([server.copy, server.online, server.error], ['missing', true, 'Settings Sync is not installed on Server.']);
   state = ok(await c.control.setParent(state.machines[0]!.id));
@@ -769,7 +771,8 @@ test('an app connection that carries a relay identity sends no token to an addre
   const target = await w.remote(REMOTE_URL);
   const c = await w.control({ connections: [{ key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token, serverId: 'relay-identity-of-server' }] });
   await c.control.start();
-  assert.deepEqual(await c.control.addApp('srv'), { ok: false, code: 'identityMismatch', text: 'The address saved for Server now answers as a different machine. Check the connection in Settings → Remote Instances.' });
+  const server = (await c.control.state()).machines[0]!;
+  assert.deepEqual([server.name, server.online, server.error], ['Server', false, 'This address now answers as a different machine. Remove it and add it again.']);
   assert.deepEqual(w.calls.filter((call) => call.includes(target.token)), []);
   assert.equal(parseAppConnections({ desktopHosts: [{ id: 'srv', url: REMOTE_URL, clientToken: 't', relay: { serverId: 'abc' } }] })[0]!.serverId, 'abc');
 });
@@ -1372,3 +1375,97 @@ test('every panel route answers within its limit even when the work behind it do
   assert.ok(Date.now() - started < 400);
   assert.deepEqual(await response.json(), { ok: false, code: 'busy', text: STILL_WORKING });
 });
+
+test('a device-link machine that is also in Remote Instances switches over while offline, keeps its choices, and revokes its old entry once it is back', async (t) => {
+  const w = await world(t);
+  const target = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const c = await w.control({ redeem: async () => ({ url: REMOTE_URL, bearer: 'link-bearer', deviceId: 'device-7' }) });
+  target.token = 'link-bearer';
+  await c.control.start();
+  const added = ok(await c.control.add({ link: linkFor('m'), name: 'Work-Laptop' }));
+  const id = added.machines[0]!.id;
+  ok(await c.control.keepDifferent({ machineId: id, rowId: 'locale', on: true }));
+  ok(await c.control.setParent(id));
+  target.down = true;
+  c.setConnections([{ key: 'hp', name: 'WORK-LAPTOP', url: 'http://192.0.2.20:3000/', token: 'app-token', serverId: target.serverId }]);
+  let state = ok(await c.control.refresh());
+  assert.deepEqual(state.machines.map((machine) => [machine.id, machine.name, machine.source, machine.online]), [[id, 'WORK-LAPTOP', 'app', false]]);
+  assert.deepEqual([state.parentId, state.follow[id]!.keepDifferent], [id, ['locale']]);
+  assert.deepEqual(state.appConnections, [{ key: 'hp', name: 'WORK-LAPTOP', added: true }]);
+  assert.equal(c.store.get().machines[0]!.pendingRevoke, true);
+  assert.ok(c.secrets.has(`machine-${id}` as SecretName));
+  assert.deepEqual(target.revoked, []);
+  target.down = false;
+  target.token = 'app-token';
+  target.otherTokens = ['link-bearer'];
+  state = ok(await c.control.refresh());
+  assert.equal(state.machines[0]!.online, true);
+  assert.deepEqual(target.revoked, ['device-7']);
+  assert.equal(c.store.get().machines[0]!.pendingRevoke, undefined);
+  assert.ok(!c.secrets.has(`machine-${id}` as SecretName));
+});
+
+test('an app connection matching an existing machine by relay identity or address is listed as added and refused as a duplicate, and so is a device link to it', async (t) => {
+  const w = await world(t);
+  const target = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const c = await w.control({ redeem: async () => ({ url: REMOTE_URL, bearer: target.token, deviceId: 'd' }), connections: [{ key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token }] });
+  await c.control.start();
+  ok(await c.control.addApp('srv'));
+  c.setConnections([
+    { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token },
+    { key: 'again', name: 'Server again', url: 'http://192.0.2.20:3000/', token: target.token },
+    { key: 'relay', name: 'Server by relay', url: 'http://192.0.2.99:3000', token: target.token, serverId: target.serverId },
+  ]);
+  const state = ok(await c.control.refresh());
+  assert.deepEqual(state.appConnections.map((entry) => [entry.key, entry.added]), [['srv', true], ['again', true], ['relay', true]]);
+  assert.deepEqual(await c.control.addApp('again'), { ok: false, code: 'alreadyAdded', text: 'This machine is already in the list as Server.' });
+  assert.deepEqual(await c.control.addApp('relay'), { ok: false, code: 'alreadyAdded', text: 'This machine is already in the list as Server.' });
+  const sameHost = `openchamber://connect?v=2&p=${Buffer.from(JSON.stringify({ v: 2, pairingId: 'x', secret: 's', candidates: [{ type: 'lan', url: 'https://192.0.2.20:3000' }] })).toString('base64url')}`;
+  assert.equal((await c.control.add({ link: sameHost }) as { code?: string }).code, 'alreadyAdded');
+  assert.equal((await c.control.add({ link: linkFor('other') }) as { code?: string }).code, 'alreadyAdded');
+  assert.equal(c.store.get().machines.length, 1);
+});
+
+test('every Remote Instances entry becomes a machine on its own, hidden ones stay out until shown again, and This PC cannot be hidden', async (t) => {
+  const w = await world(t);
+  const local = await w.remote(LOCAL_URL, { installed: false });
+  const target = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const c = await w.control({ localFields: { locale: 'de' }, connections: [
+    { key: 'local', name: 'This PC', url: LOCAL_URL, token: local.token },
+    { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token },
+    { key: 'mac', name: 'Mac', url: '', token: 'relay-token', serverId: 'relay-mac', relayOnly: true },
+  ] });
+  await c.control.start();
+  let state = await c.control.state();
+  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.source, machine.copy]), [['This PC', 'app', 'ready'], ['Server', 'app', 'ready'], ['Mac', 'app', 'unknown']]);
+  assert.deepEqual((await target.peer!.hello()).managedBy?.id, c.control.controlId());
+  const mac = state.machines.find((machine) => machine.name === 'Mac')!;
+  assert.deepEqual([mac.online, mac.error], [false, "Mac is only reachable through OpenChamber's relay. Settings Sync needs a direct address: turn on LAN access in OpenChamber on that machine."]);
+  assert.ok(!w.calls.some((call) => call.includes('relay-token')));
+  assert.deepEqual(state.hiddenConnections, []);
+  const server = state.machines.find((machine) => machine.name === 'Server')!;
+  state = ok(await c.control.remove(server.id));
+  assert.deepEqual(state.machines.map((machine) => machine.name), ['This PC', 'Mac']);
+  assert.deepEqual(state.hiddenConnections, [{ key: 'srv', name: 'Server' }]);
+  assert.equal((await target.peer!.hello()).managedBy, undefined);
+  state = ok(await c.control.refresh());
+  assert.deepEqual(state.machines.map((machine) => machine.name), ['This PC', 'Mac']);
+  assert.equal((await c.control.remove(state.machines[0]!.id) as { code?: string }).code, 'thisMachine');
+  state = ok(await c.control.show('srv'));
+  assert.deepEqual(state.machines.map((machine) => [machine.name, machine.copy]), [['This PC', 'ready'], ['Mac', 'unknown'], ['Server', 'ready']]);
+  assert.deepEqual(state.hiddenConnections, []);
+  assert.equal((await c.control.show('gone') as { code?: string }).code, 'unknownConnection');
+  assert.equal(parseAppConnections({ desktopHosts: [{ id: 'mac', label: 'Mac', url: 'relay://x', clientToken: 't', relay: { serverId: 'abc', relayUrl: 'wss://relay.example', hostEncPubJwk: {} } }] })[0]!.relayOnly, true);
+});
+
+test('a device link that is cut off or not a device link at all gets a plain explanation', async () => {
+  const { parsePairingLink, INCOMPLETE_LINK, NOT_A_LINK } = await import('../src/service/pairing.ts');
+  const full = Buffer.from(JSON.stringify({ v: 2, pairingId: 'p', secret: 's', candidates: [{ type: 'lan', url: 'http://192.0.2.1:3000' }] })).toString('base64url');
+  const cut = `openchamber://connect?v=2&p=${full.slice(0, Math.floor(full.length / 2))}`;
+  assert.throws(() => parsePairingLink(cut), { message: INCOMPLETE_LINK });
+  assert.throws(() => parsePairingLink('openchamber://connect?v=2&p='), { message: INCOMPLETE_LINK });
+  assert.throws(() => parsePairingLink('https://example.test/some/page'), { message: NOT_A_LINK });
+  assert.throws(() => parsePairingLink('just some words'), { message: NOT_A_LINK });
+  assert.throws(() => parsePairingLink(`openchamber://connect?v=2&p=${Buffer.from('hello').toString('base64url')}`), { message: NOT_A_LINK });
+});
+

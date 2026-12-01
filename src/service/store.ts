@@ -6,7 +6,7 @@ import type { ChangedOn, FirstSeen, Follow } from './differences.ts';
 import { machineText } from './names.ts';
 
 export type MachineSource = 'app' | 'link';
-export interface MachineRecord { id: string; name: string; url: string; serverId?: string; addedAt: number; source: MachineSource; appKey?: string }
+export interface MachineRecord { id: string; name: string; url: string; serverId?: string; addedAt: number; source: MachineSource; appKey?: string; pendingRevoke?: boolean; pendingClaim?: boolean }
 export type HistoryKind = 'applied' | 'didNotStick' | 'parent' | 'follow' | 'keepDifferent' | 'machineAdded' | 'machineRemoved' | 'machineRenamed';
 export interface HistoryEntry { at: number; text: string; kind?: HistoryKind; rowId?: string; from?: string; to?: string; category?: CategoryId; on?: boolean }
 export interface ControlData {
@@ -21,6 +21,7 @@ export interface ControlData {
   localOffered: boolean;
   controlId?: string;
   separateWindows: boolean;
+  hiddenKeys: string[];
 }
 export interface Store {
   get(): ControlData;
@@ -36,7 +37,7 @@ const APP_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const CHANGED_ON: ReadonlySet<string> = new Set(['parent', 'machine', 'unknown']);
 const HISTORY_KINDS: ReadonlySet<string> = new Set(['applied', 'didNotStick', 'parent', 'follow', 'keepDifferent', 'machineAdded', 'machineRemoved', 'machineRenamed']);
 
-export const emptyData = (): ControlData => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false });
+export const emptyData = (): ControlData => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false, hiddenKeys: [] });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isTime = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -54,20 +55,24 @@ export const sanitize = (raw: unknown): ControlData => {
     if (!isRecord(item) || typeof item.id !== 'string' || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id)) continue;
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== 'string' || !isTime(item.addedAt)) continue;
-    let url: URL;
-    try {
-      url = new URL(item.url);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
     const app = item.source === 'app';
+    if (!(app && item.url === '')) {
+      let url: URL;
+      try {
+        url = new URL(item.url);
+      } catch {
+        continue;
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+    }
     if (app && (typeof item.appKey !== 'string' || !APP_KEY.test(item.appKey) || data.machines.some((machine) => machine.appKey === item.appKey))) continue;
     data.machines.push({
       id: item.id,
       name,
       url: item.url,
       ...(typeof item.serverId === 'string' && item.serverId ? { serverId: item.serverId } : {}),
+      ...(item.pendingRevoke === true ? { pendingRevoke: true } : {}),
+      ...(item.pendingClaim === true ? { pendingClaim: true } : {}),
       addedAt: item.addedAt,
       source: app ? 'app' : 'link',
       ...(app ? { appKey: item.appKey as string } : {}),
@@ -96,6 +101,7 @@ export const sanitize = (raw: unknown): ControlData => {
   if (isTime(raw.lastSeenAt)) data.lastSeenAt = raw.lastSeenAt;
   data.localOffered = raw.localOffered === true;
   data.separateWindows = raw.separateWindows === true;
+  data.hiddenKeys = Array.isArray(raw.hiddenKeys) ? [...new Set(raw.hiddenKeys.filter((key): key is string => typeof key === 'string' && APP_KEY.test(key) && key !== 'local'))].slice(0, 200) : [];
   if (typeof raw.controlId === 'string' && MACHINE_ID.test(raw.controlId)) data.controlId = raw.controlId;
   for (const item of Array.isArray(raw.history) ? raw.history.slice(-HISTORY_KEPT) : []) {
     if (!isRecord(item) || !isTime(item.at) || typeof item.text !== 'string') continue;

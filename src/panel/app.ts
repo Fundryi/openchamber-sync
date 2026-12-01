@@ -181,7 +181,8 @@ export const startApp = (root: HTMLElement, request: Request): void => {
   };
 
   const current = (shown: State): Screen => {
-    if (shown.machines.length === 0) return { kind: 'add' };
+    if (shown.machines.length === 0 && shown.appConnections.length === 0) return { kind: 'add' };
+    if (screen.kind === 'add' && shown.appConnections.length > 0) return { kind: 'overview' };
     if (screen.kind === 'machine' && !shown.machines.some((machine) => machine.id === (screen as { id: string }).id)) return { kind: 'overview' };
     return screen;
   };

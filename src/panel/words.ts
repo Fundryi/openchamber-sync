@@ -57,6 +57,9 @@ export const STATE_BADGES: Record<DiffState, { label: string; tone: 'primary' | 
 
 export const WHERE_DEVICES = 'Settings → Remote Instances';
 export const WHERE_LINK = `${WHERE_DEVICES} → Add a device`;
+export const FROM_REMOTE_LINE = 'Machines come from Settings → Remote Instances. Add a machine there and it shows up here.';
+export const STOP_CONFIRM = (name: string): string => `${name} stays in Settings → Remote Instances. You can sync it again any time.`;
+
 export const PLAIN_HTTP_NOTE = 'Plain HTTP connection: anyone who can watch this network can read it. Use HTTPS if you don\'t trust the network.';
 
 export const connectionLine = ({ name, source, thisMachine, deviceLabel }: Pick<Machine, 'name' | 'source' | 'thisMachine' | 'deviceLabel'>): string => {

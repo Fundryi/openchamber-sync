@@ -46,6 +46,7 @@ export interface State {
   history: HistoryEntry[];
   notices: { id: string; tone: 'info' | 'warning' | 'error'; text: string }[];
   appConnections: AppConnection[];
+  hiddenConnections: { key: string; name: string }[];
   managedBy?: string;
   received: Received[];
   separateWindows: boolean;

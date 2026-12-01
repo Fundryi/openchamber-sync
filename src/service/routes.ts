@@ -153,6 +153,11 @@ export const createHandler = (options: { token: string; control: Control; peer: 
       if (typeof key !== 'string' || key.length === 0 || key.length > 128) throw invalid('key must name a connection from Remote Instances.');
       return control.addApp(key);
     }),
+    'POST /machines/show': panel((body) => {
+      const { key } = body;
+      if (typeof key !== 'string' || key.length === 0 || key.length > 128) throw invalid('key must name a connection from Remote Instances.');
+      return control.show(key);
+    }),
     'POST /machines/remove': panel((body) => control.remove(machineId(body, 'id'))),
     'POST /machines/rename': panel((body) => control.rename(machineId(body, 'id'), name(body.name))),
     'POST /parent': panel((body) => control.setParent(machineId(body, 'id'))),

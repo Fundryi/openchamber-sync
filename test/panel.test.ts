@@ -5,7 +5,7 @@ import type { Request } from '../src/panel/client.ts';
 import { applyNotices, applyTo, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
 import { draft, leaveAdd, takeLink } from '../src/panel/draft.ts';
 import { chooseFocus } from '../src/panel/focus.ts';
-import { connectionLine, machineProblem, PLAIN_HTTP_NOTE, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
+import { connectionLine, FROM_REMOTE_LINE, machineProblem, PLAIN_HTTP_NOTE, STOP_CONFIRM, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
 import type { ApplyItem, Difference, Row, State } from '../src/panel/types.ts';
 
 const hash = (letter: string): string => letter.repeat(64);
@@ -20,6 +20,7 @@ const fake = (): State => ({
     { id: 'away', name: 'Tablet', online: false, isParent: false, error: 'not reachable', source: 'link', thisMachine: false, copy: 'ready' },
   ],
   appConnections: [],
+  hiddenConnections: [],
   received: [],
   separateWindows: false,
   parentId: 'server',
@@ -337,3 +338,24 @@ test('host and machine failures read as plain sentences, without error codes or 
   assert.equal(machineProblem({ name: 'Server', error: 'socketError E_FAIL' }), 'Server cannot be read right now. Try again in a moment.');
   assert.equal(machineProblem({ name: 'Server' }), undefined);
 });
+
+test('machines come from Remote Instances: the client reads hidden machines and brings one back through the show route, with the plain wording', async () => {
+  const sent: { path: string; body?: string }[] = [];
+  const state = { ...fake(), appConnections: [{ key: 'srv', name: 'Server', added: true }], hiddenConnections: [{ key: 'hp', name: 'WORK-LAPTOP' }, { key: 7 }] };
+  const request: Request = async (call) => {
+    sent.push({ path: call.path, ...(call.body === undefined ? {} : { body: call.body }) });
+    return { status: 200, body: JSON.stringify({ ok: true, state }) };
+  };
+  const client = createClient(request);
+  const read = await client.state();
+  assert.ok(read.ok);
+  assert.deepEqual(read.value.hiddenConnections, [{ key: 'hp', name: 'WORK-LAPTOP' }]);
+  assert.ok((await client.show('hp', 'WORK-LAPTOP')).ok);
+  assert.deepEqual(sent.at(-1), { path: '/machines/show', body: JSON.stringify({ key: 'hp' }) });
+  assert.equal(FROM_REMOTE_LINE, 'Machines come from Settings → Remote Instances. Add a machine there and it shows up here.');
+  assert.equal(STOP_CONFIRM('Server'), 'Server stays in Settings → Remote Instances. You can sync it again any time.');
+  const incomplete = createClient(async () => ({ status: 200, body: JSON.stringify({ ok: false, code: 'badLink', text: 'This link is incomplete. On that machine, press Copy again and paste the whole link.' }) }));
+  const answer = await incomplete.add('openchamber://connect?v=2&p=e30', 'Mac');
+  assert.ok(!answer.ok && answer.message === 'This link is incomplete. On that machine, press Copy again and paste the whole link.');
+});
+

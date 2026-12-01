@@ -13,7 +13,7 @@ Requires OpenChamber 2.8.1 or newer.
 
 **Updating:** Settings → Extensions shows Update when a new version is out.
 
-**Your other machines:** add them in the Settings Sync panel (see below), then press **Install Settings Sync there** on each one. Settings Sync installs itself there from GitHub. If that machine cannot reach GitHub, it gets a copy of this machine's files instead, and the panel tells you.
+**Your other machines:** add them in Settings → Remote Instances; they show up in Settings Sync on their own. Then press **Install Settings Sync there** on each one. Settings Sync installs itself there from GitHub. If that machine cannot reach GitHub, it gets a copy of this machine's files instead, and the panel tells you.
 
 ### Install with an AI agent
 
@@ -28,7 +28,7 @@ Give an agent on the machine these steps:
 ## How it works
 
 1. **Install it on one machine.** That machine runs the panel and manages the others.
-2. **Add your machines.** Settings Sync lists the machines you already connected in Settings → Remote Instances; pick one to add it. This machine is added on its own. For a machine that is not in Remote Instances, open Settings → Remote Instances → Add a device on that machine, copy the link and paste it into Settings Sync.
+2. **Your machines show up on their own.** Every machine in Settings → Remote Instances, and this machine, is listed automatically. To add a machine, add it there. "Stop syncing" takes one out of the list; "Sync again" brings it back. Without the desktop app, paste a device link instead (Settings → Remote Instances → Add a device on that machine).
 3. **Install Settings Sync there.** Every machine needs its own copy. Press **Install Settings Sync there** in the panel; it installs, approves and connects the copy in one step.
 4. **Pick the parent.** The others are compared with it. Changing it writes nothing.
 5. **See the differences.** Settings Sync reads every machine every 30 seconds and shows only the settings that differ, unless you turn on "Show all settings".
