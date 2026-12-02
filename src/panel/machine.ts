@@ -5,7 +5,7 @@ import { keptBundles } from './model.ts';
 import { keepRows } from './overview.ts';
 import type { App, Machine, State } from './types.ts';
 import { FROM_REMOTE } from './client.ts';
-import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, statusWord, STOP_CONFIRM, viewsLabel } from './words.ts';
+import { ago, CATEGORY_NOTES, connectionLine, machineProblem, NOT_READY, PLAIN_HTTP_NOTE, rowLabel, statusWord, STOP_CONFIRM, viewsLabel, MACHINE_LABEL } from './words.ts';
 
 const ui: { id?: string; name: string; removing: boolean } = { name: '', removing: false };
 
@@ -68,7 +68,7 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
         item.dataset.focus = `kept|${bundle.key}`;
         const main = box(item, 'ss-row-main');
         box(main, 'ss-row-title', rowLabel(bundle.lead));
-        box(main, 'ss-row-sub', viewsLabel(bundle.rows.map((row) => row.view)));
+        box(main, 'ss-row-sub', bundle.lead.category === 'machine' ? MACHINE_LABEL : viewsLabel(bundle.rows.map((row) => row.view)));
         scope.hold(mountButton(box(item, 'ss-actions'), { label: 'Follow again', variant: 'outline', size: 'sm', onClick: () => void app.act(() => keepRows(app, bundle.rows, machine.id, false), 'Could not save it') }));
       }
     }

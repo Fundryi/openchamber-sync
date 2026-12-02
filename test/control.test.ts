@@ -10,6 +10,7 @@ import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } fro
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
 import { createAvailability } from '../src/service/availability.ts';
+import { createInventory } from '../src/service/inventory.ts';
 import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, SWITCHED_OFF, THIS_MACHINE_TEXT } from '../src/service/control.ts';
 import type { RelayInfo } from '../src/service/relay/crypto.ts';
 import { createRelays } from '../src/service/relay/relays.ts';
@@ -1651,5 +1652,46 @@ test('a switched-off machine whose relay connect is refused or never completes r
   route.delayMs = 0;
   const offlineOpens = route.opened;
   assert.ok(offlineOpens >= 2);
+});
+
+test('machine settings are saved without waiting for an open-window signal; a mixed copy still checks the signal for the other rows', async (t) => {
+  const w = await world(t);
+  const target = await w.remote(REMOTE_URL, { fields: { locale: 'en' }, events: 'emit' });
+  await fs.mkdir(path.join(target.dir, 'run'), { recursive: true });
+  await fs.writeFile(path.join(target.dir, 'run', 'openchamber-47999.json'), '{}');
+  await fs.writeFile(path.join(target.dir, 'settings.json'), '{}');
+  const puts: unknown[] = [];
+  const host: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/health') return Response.json({ serverId: target.serverId });
+    if (url.pathname === '/api/config/settings' && init?.method === 'PUT') {
+      const changes = JSON.parse(String(init.body)) as Record<string, unknown>;
+      puts.push(changes);
+      const file = path.join(target.dir, 'settings.json');
+      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), ...changes }));
+      return Response.json({});
+    }
+    return new Response('{}', { status: 404 });
+  };
+  target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: VERSION, instanceId: () => target.instanceId, inventory: createInventory({ instanceDir: target.dir, home: target.dir, env: {}, fetch: host, log: () => {} }), log: () => {} });
+  const c = await w.control({ localFields: { locale: 'de' }, connections: [{ key: 'local', name: 'This PC', url: LOCAL_URL, token: 'x' }, { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token }] });
+  await fs.writeFile(path.join(c.dir, 'settings.json'), JSON.stringify({ agentWebToolEnabled: false, agentImageToolEnabled: false }));
+  await w.remote(LOCAL_URL, { installed: false, token: 'x' });
+  await c.control.start();
+  let state = ok(await c.control.addApp('srv'));
+  state = ok(await c.control.setParent(state.machines[0]!.id));
+  const [local, server] = state.machines;
+  const item = (current: State, rowId: string) => {
+    const row = current.rows.find((entry) => entry.id === rowId)!;
+    return { rowId, from: local!.id, to: server!.id, fromHash: row.values[local!.id]!.hash, toHash: row.values[server!.id]!.hash };
+  };
+  let current = await c.control.state();
+  assert.deepEqual((await c.control.apply([item(current, 'agentWebToolEnabled')])).results, [{ rowId: 'agentWebToolEnabled', to: server!.id, result: 'applied', signal: 'reload' }]);
+  assert.equal(target.streams?.length ?? 0, 0);
+  current = await c.control.state();
+  const mixed = await c.control.apply([item(current, 'locale'), item(current, 'agentImageToolEnabled')]);
+  assert.deepEqual(mixed.results.map((result) => [result.rowId, result.result, result.signal]).sort(), [['agentImageToolEnabled', 'applied', 'reload'], ['locale', 'applied', 'seen']]);
+  assert.equal(target.streams!.length, 1);
+  assert.deepEqual(puts, [{ agentWebToolEnabled: false }, { agentImageToolEnabled: false }]);
 });
 

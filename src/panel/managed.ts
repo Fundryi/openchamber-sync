@@ -2,7 +2,7 @@ import { mountButton } from '@openchamber/sdk/ui';
 import { add, box, h, note } from './dom.ts';
 import type { Scope } from './dom.ts';
 import type { App, State } from './types.ts';
-import { ago, rowLabel, viewLabel, viewOf } from './words.ts';
+import { ago, isMachineRow, MACHINE_LABEL, rowLabel, viewLabel, viewOf } from './words.ts';
 
 const ui: { confirming: boolean } = { confirming: false };
 
@@ -23,7 +23,7 @@ export const renderManaged = (root: HTMLElement, scope: Scope, state: State, man
       item.setAttribute('role', 'listitem');
       const main = box(item, 'ss-row-main');
       box(main, 'ss-row-title', rowLabel({ id: entry.rowId }));
-      box(main, 'ss-row-sub', `${viewLabel(viewOf(entry.rowId))}${entry.from && entry.from !== managedBy ? ` · from ${entry.from}` : ''}`);
+      box(main, 'ss-row-sub', `${isMachineRow(entry.rowId) ? MACHINE_LABEL : viewLabel(viewOf(entry.rowId))}${entry.from && entry.from !== managedBy ? ` · from ${entry.from}` : ''}`);
       box(item, 'ss-row-side', ago(entry.at, app.now()));
     }
   }

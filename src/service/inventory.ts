@@ -532,7 +532,25 @@ export const createInventory = (options: InventoryOptions) => {
     }
   };
 
-  return { extensions, accounts, harness, file, pack };
+  const putSettings = async (access: HostAccess, changes: Record<string, unknown>): Promise<{ ok: true } | { ok: false; text: string }> => {
+    const base = await hostUrl(access);
+    if (!base) return { ok: false, text: noHost.text };
+    try {
+      const response = await doFetch(`${base}/api/config/settings`, {
+        method: 'PUT',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${access.bearer}` },
+        body: JSON.stringify(changes),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(HOST_MS),
+      });
+      await response.body?.cancel().catch(() => {});
+      return response.ok ? { ok: true } : { ok: false, text: `OpenChamber on that machine refused the change (HTTP ${response.status}).` };
+    } catch {
+      return { ok: false, text: 'OpenChamber on that machine did not answer.' };
+    }
+  };
+
+  return { extensions, accounts, harness, file, pack, putSettings };
 };
 
 export type InventoryReader = ReturnType<typeof createInventory>;

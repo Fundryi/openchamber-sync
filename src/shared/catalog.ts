@@ -55,7 +55,8 @@ const usageGroups = object({
   renamedGroups: record(text(128)),
 }, ['customGroups', 'modelAssignments', 'renamedGroups']);
 
-type Extra = Partial<Pick<CatalogEntry, 'group' | 'compare' | 'reloadOnly' | 'requires' | 'companion' | 'clearWith'>>;
+type Extra = Partial<Pick<CatalogEntry, 'group' | 'compare' | 'reloadOnly' | 'requires' | 'companion' | 'clearWith' | 'scope'>>;
+const MACHINE: Extra = { scope: 'instance' };
 type Row = [key: string, schema: Schema, extra?: Extra];
 
 const PER_SURFACE = new Set([
@@ -255,6 +256,36 @@ const ROWS: Record<CategoryId, Row[]> = {
     ['workStatusHiddenSections', list(id, 500, true), { group: 'workStatusHidden' }],
     ['workStatusHiddenSectionsExplicit', bool, { group: 'workStatusHidden' }],
   ],
+  machine: [
+    ['permissionDefaultMode', oneOf('ask', 'safety', 'auto'), MACHINE],
+    ['messageSearchEnabled', bool, MACHINE],
+    ['agentControlToolEnabled', bool, MACHINE],
+    ['agentScheduleToolEnabled', bool, MACHINE],
+    ['agentWebToolEnabled', bool, MACHINE],
+    ['browserProvider', id, MACHINE],
+    ['agentNotifyToolEnabled', bool, MACHINE],
+    ['agentRenderToolEnabled', bool, MACHINE],
+    ['agentUsageToolEnabled', bool, MACHINE],
+    ['agentTerminalToolEnabled', bool, MACHINE],
+    ['agentActionsToolEnabled', bool, MACHINE],
+    ['agentImageToolEnabled', bool, MACHINE],
+    ['agentSecretToolEnabled', bool, MACHINE],
+    ['agentMemoryToolEnabled', bool, MACHINE],
+    ['agentMemoryDreamingEnabled', bool, MACHINE],
+    ['agentKnowledgeToolEnabled', bool, MACHINE],
+    ['agentWorkflowToolEnabled', bool, MACHINE],
+    ['agentWorkflowAutoApprove', bool, MACHINE],
+    ['agentWorkflowAutoApproveLeads', bool, MACHINE],
+    ['isolatedSpacesEnabled', bool, MACHINE],
+    ['isolatedSpacesIdleStop', object({ enabled: bool, hours: int(1, 168) }), MACHINE],
+    ['autoDeleteEnabled', bool, MACHINE],
+    ['autoDeleteAfterDays', int(1, 365), MACHINE],
+    ['sessionRetentionOnlyArchived', bool, MACHINE],
+    ['sessionRetentionIncludeInWork', bool, MACHINE],
+    ['sessionRetentionAction', oneOf('archive', 'delete'), MACHINE],
+    ['mergedWorktreeCleanupEnabled', bool, MACHINE],
+    ['worktreeArchiveOnDoneEnabled', bool, MACHINE],
+  ],
 };
 
 export const CATALOG: Readonly<Record<string, CatalogEntry>> = Object.fromEntries(
@@ -285,6 +316,38 @@ export const CATEGORY_LABELS: Readonly<Record<CategoryId, string>> = {
   defaultModels: 'Default models',
   personal: 'Personal text',
   layoutLists: 'Layout lists',
+  machine: 'This machine\'s OpenChamber',
+};
+
+export const MACHINE_KEY_SOURCES: Readonly<Record<string, string>> = {
+  permissionDefaultMode: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:226; web/server/lib/permission-auto-accept/contracts.ts:19',
+  messageSearchEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:232; web/server/lib/settings/settings-reconciliation.ts:31',
+  agentControlToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:238; web/server/lib/opencode/external-plugin-bridge.ts:120',
+  agentScheduleToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:239; web/server/lib/opencode/external-plugin-bridge.ts:121',
+  agentWebToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:240; web/server/lib/opencode/external-plugin-bridge.ts:122',
+  browserProvider: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:241; web/server/lib/browser-control/provider.ts:83',
+  agentNotifyToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:242; web/server/lib/opencode/external-plugin-bridge.ts:125',
+  agentRenderToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:243; web/server/lib/opencode/external-plugin-bridge.ts:118',
+  agentUsageToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:244; web/server/lib/openchamber-control/service.ts:67',
+  agentTerminalToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:245; web/server/lib/openchamber-control/service.ts:68',
+  agentActionsToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:246; web/server/lib/openchamber-control/project-actions.ts:15',
+  agentImageToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:247; web/server/lib/openchamber-control/generate-image.ts:16',
+  agentSecretToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:249; web/server/lib/opencode/external-plugin-bridge.ts:129',
+  agentMemoryToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:250; web/server/lib/agent-memory/dreaming.ts:23',
+  agentMemoryDreamingEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:251; web/server/lib/agent-memory/dreaming.ts:24',
+  agentKnowledgeToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:254; web/server/lib/opencode/external-plugin-bridge.ts:124',
+  agentWorkflowToolEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:255; web/server/lib/opencode/external-plugin-bridge.ts:133',
+  agentWorkflowAutoApprove: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:256; web/server/lib/session-lead/server.ts:25',
+  agentWorkflowAutoApproveLeads: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:257; web/server/lib/session-lead/server.ts:26',
+  isolatedSpacesEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:258',
+  isolatedSpacesIdleStop: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:259; web/server/lib/settings/settings-helpers.ts:1010',
+  autoDeleteEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:289',
+  autoDeleteAfterDays: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:290; web/server/lib/settings/settings-helpers.ts:837',
+  sessionRetentionOnlyArchived: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:291',
+  sessionRetentionIncludeInWork: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:292',
+  sessionRetentionAction: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:293; web/server/lib/settings/settings-helpers.ts:841',
+  mergedWorktreeCleanupEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:294; web/server/lib/pr-watch/worktree.ts:23',
+  worktreeArchiveOnDoneEnabled: 'settings-registry.json scope instance; ui/src/lib/settings/registry.ts:295',
 };
 
 export const NEVER_SYNC: readonly string[] = [

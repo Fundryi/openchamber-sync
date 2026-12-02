@@ -136,16 +136,17 @@ OpenChamber's own look and behavior settings, in categories. Each machine follow
 | Default models | yes | default, small, fallback and walkthrough models |
 | Personal text | no | custom instructions, notification templates |
 | Layout lists | no | sidebar pages, Work Status layout |
+| This machine's OpenChamber | yes | agent tool switches (web, terminal, memory, image and others), message search, session auto delete, merged worktree cleanup; one value for the whole machine, every window |
 
 The full list is in [`src/shared/catalog.ts`](src/shared/catalog.ts).
 
-**Never synced:** passwords, tokens and pairing data, paths and ports, window state, server and tunnel settings, recent models and usage history, OpenCode configuration (providers, agents, skills, MCP servers), sessions and projects.
+**Never synced:** settings each window keeps for itself, passwords, tokens and pairing data, paths and ports, window state, server and tunnel settings, recent models and usage history, OpenCode configuration (providers, agents, skills, MCP servers), sessions and projects.
 
 ## Security and privacy
 
 - **Your machines only.** Settings Sync talks only to machines you add yourself: your own Remote Instances connections, or a device link you create. It has no server of its own, no account and no cloud service. Nobody else can find or join your machines through it.
 - **One manager per machine.** A copy installed from the panel belongs to the machine that installed it. Another machine can take over only after you press **Manage from here instead** on the managed machine itself.
-- **Only its own settings file.** Each copy reads and writes only its own machine's OpenChamber settings, and only the settings listed above. Nothing else leaves the machine.
+- **Only its own settings.** Each copy reads and writes only its own machine's OpenChamber settings, and only the settings listed above. Nothing else leaves the machine. Machine-wide settings are changed through that machine's own OpenChamber, never by editing its files directly.
 - **Same access as OpenChamber.** Anyone who can already sign in to an OpenChamber can use Settings Sync there, just as they can use OpenChamber's own settings screen.
 - **Keys stay where they are.** Connection tokens from Remote Instances are read in place and never copied. A machine added by device link has its key kept in a file only your user can read.
 - **Removing is two places.** Taking a machine out of Settings Sync does not remove its entry under **Settings → Remote Instances** on that machine. Remove it there too.

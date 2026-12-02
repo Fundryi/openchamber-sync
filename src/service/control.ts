@@ -13,7 +13,8 @@ import type { RelayInfo } from './relay/crypto.ts';
 import { createRelays, RELAY_CONNECTING, RELAY_REFUSED, RELAY_UNAVAILABLE } from './relay/relays.ts';
 import type { Relays } from './relay/relays.ts';
 import type { Tunnel } from './relay/tunnel.ts';
-import type { InventoryReader } from './inventory.ts';
+import type { HostAccess, InventoryReader } from './inventory.ts';
+import { isMachineUnit } from './machine-file.ts';
 import { createTabs } from './tabs.ts';
 import type { TabMachine } from './tabs.ts';
 import { newClaimKey, PEER_PATHS } from './peer.ts';
@@ -1116,12 +1117,14 @@ export const createControl = (deps: ControlDeps) => {
         return;
       }
       for (const row of rows) {
-        const got = (body.results as { rowId?: unknown; result?: unknown }[]).find((entry) => isRecord(entry) && entry.rowId === row.rowId)?.result;
-        results[row.rowId] = got === 'applied' ? { result: 'written' } : got === 'stale' ? { result: 'stale' } : { result: 'failed', text: `The value cannot be used on ${name}.` };
+        const entry = (body.results as { rowId?: unknown; result?: unknown; text?: unknown }[]).find((item) => isRecord(item) && item.rowId === row.rowId);
+        const got = entry?.result;
+        const said = typeof entry?.text === 'string' && entry.text.length > 0 && entry.text.length <= 300 ? `${name}: ${entry.text}` : undefined;
+        results[row.rowId] = got === 'applied' ? { result: 'written' } : got === 'stale' ? { result: 'stale' } : { result: 'failed', text: said ?? `The value cannot be used on ${name}.` };
       }
     };
     if (isLocal(machine(id))) {
-      mapAnswer(items, await deps.peer.writeLocal(items));
+      mapAnswer(items, await deps.peer.writeLocal(items, localHostAccess()));
       return results;
     }
     const target = await targetOf(id);
@@ -1134,15 +1137,17 @@ export const createControl = (deps: ControlDeps) => {
       fill(items, { result: 'failed', text: `${name} is managed from another machine.` });
       return results;
     }
+    const serverId = machine(id)?.serverId;
+    const hostAccess = items.some((item) => isMachineUnit(item.rowId)) ? { bearer: target.bearer, ...(serverId === undefined ? {} : { serverId }) } : {};
     const chunks: WriteItem[][] = [];
     for (const item of items) {
       const last = chunks.at(-1);
-      if (last && fitsBridge(PEER_PATHS.write, { key, items: [...last, item] })) last.push(item);
-      else if (fitsBridge(PEER_PATHS.write, { key, items: [item] })) chunks.push([item]);
+      if (last && fitsBridge(PEER_PATHS.write, { key, ...hostAccess, items: [...last, item] })) last.push(item);
+      else if (fitsBridge(PEER_PATHS.write, { key, ...hostAccess, items: [item] })) chunks.push([item]);
       else results[item.rowId] = { result: 'failed', text: 'This setting is too large to send to another machine.' };
     }
     for (const [position, chunk] of chunks.entries()) {
-      const sent = await bridgeTo(target, PEER_PATHS.write, { key, items: chunk }, 'write');
+      const sent = await bridgeTo(target, PEER_PATHS.write, { key, ...hostAccess, items: chunk }, 'write');
       if (!sent.ok && sent.code === 'unreachable') {
         fill(chunk, { result: 'uncertain', text: sent.error });
         fill(chunks.slice(position + 1).flat(), { result: 'offline', text: sent.error });
@@ -1157,10 +1162,12 @@ export const createControl = (deps: ControlDeps) => {
     return results;
   };
 
-  const writeWatched = async (id: string, items: readonly WriteItem[], pending: Promise<{ to: string; rowIds: string[]; signal: Signal }>[]): Promise<Record<string, RowWriteResult>> => {
+  const writeWatched = async (id: string, items: readonly WriteItem[], pending: Promise<{ to: string; machine: boolean; signal: Signal }>[]): Promise<Record<string, RowWriteResult>> => {
     const record = machine(id);
+    const watched = items.some((item) => !isMachineUnit(item.rowId));
     let events: { url: string; bearer: string } | undefined;
-    if (isLocal(record)) {
+    if (!watched) events = undefined;
+    else if (isLocal(record)) {
       const local = connections.find((entry) => entry.key === LOCAL_KEY);
       if (local) events = { url: local.url, bearer: local.token };
     } else {
@@ -1168,7 +1175,7 @@ export const createControl = (deps: ControlDeps) => {
       if (!('ok' in target)) events = target;
     }
     const timing = deps.signalMs ?? { ready: READY_MS, changed: CHANGED_MS };
-    const watch = events ? await watchSettings(doFetch, events, { readyMs: timing.ready, signal: stopSignal.signal }) : undefined;
+    const watch = watched && events ? await watchSettings(doFetch, events, { readyMs: timing.ready, signal: stopSignal.signal }) : undefined;
     let results: Record<string, RowWriteResult>;
     try {
       results = await writeTo(id, items);
@@ -1177,12 +1184,13 @@ export const createControl = (deps: ControlDeps) => {
       throw error;
     }
     const rowIds = Object.entries(results).filter(([, result]) => result.result === 'written').map(([rowId]) => rowId);
-    if (rowIds.length === 0) {
+    if (rowIds.some(isMachineUnit)) pending.push(Promise.resolve({ to: id, machine: true, signal: 'reload' as const }));
+    if (!rowIds.some((rowId) => !isMachineUnit(rowId))) {
       watch?.close();
       return results;
     }
     const waited: Promise<Signal> = watch ? watch.changed(timing.changed) : Promise.resolve('unknown');
-    pending.push(waited.catch((): Signal => 'unknown').finally(() => watch?.close()).then((signal) => ({ to: id, rowIds, signal })));
+    pending.push(waited.catch((): Signal => 'unknown').finally(() => watch?.close()).then((signal) => ({ to: id, machine: false, signal })));
     return results;
   };
 
@@ -1249,7 +1257,7 @@ export const createControl = (deps: ControlDeps) => {
   const apply = (items: readonly ApplyItem[]): Promise<{ ok: true; results: ApplyResult[]; state: State }> => exclusive(async () => {
     const involved = [...new Set(items.flatMap((item) => [item.from, item.to]))].filter((id) => machine(id) && !isLocal(machine(id)));
     await Promise.all(involved.map((id) => targetOf(id)));
-    const pending: Promise<{ to: string; rowIds: string[]; signal: Signal }>[] = [];
+    const pending: Promise<{ to: string; machine: boolean; signal: Signal }>[] = [];
     const { results, written, uncertain } = await applyItems(items, {
       parentId: data().parentId,
       nameOf,
@@ -1258,8 +1266,8 @@ export const createControl = (deps: ControlDeps) => {
       check,
       mainWindow: mainWindowOf,
     });
-    for (const { to, signal } of await Promise.all(pending)) {
-      for (const result of results) if (result.to === to && result.result === 'applied') result.signal = signal;
+    for (const { to, machine: machineRows, signal } of await Promise.all(pending)) {
+      for (const result of results) if (result.to === to && result.result === 'applied' && isMachineUnit(result.rowId) === machineRows) result.signal = signal;
     }
     if (written.length > 0) {
       await deps.store.update((draft) => {
@@ -1328,16 +1336,18 @@ export const createControl = (deps: ControlDeps) => {
     return { id: item.id, name: item.name, local, ready, ...(unavailable === undefined ? {} : { unavailable }), ...(item.serverId === undefined ? {} : { serverId: item.serverId }) };
   });
 
+  const localHostAccess = (): HostAccess | undefined => {
+    const local = connections.find((entry) => entry.key === LOCAL_KEY);
+    if (!local) return undefined;
+    const port = Number(new URL(local.url).port);
+    return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
+  };
+
   const tabs = deps.inventory ? createTabs({
     machines: tabMachines,
     parentId: () => data().parentId,
     inventory: deps.inventory,
-    localAccess: () => {
-      const local = connections.find((entry) => entry.key === LOCAL_KEY);
-      if (!local) return undefined;
-      const port = Number(new URL(local.url).port);
-      return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
-    },
+    localAccess: localHostAccess,
     remote: async (id, path, payload, timeoutMs) => {
       const target = await targetOf(id);
       if ('ok' in target) return { ok: false, text: target.error };

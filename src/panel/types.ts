@@ -9,7 +9,7 @@ export type ApplyOutcome = 'applied' | 'stale' | 'blocked' | 'failed' | 'offline
 
 export interface Machine { id: string; name: string; online: boolean; error?: string; isParent: boolean; lastReadAt?: number; source: 'app' | 'link'; thisMachine: boolean; copy: Copy; copyVersion?: string; managedBy?: string; deviceLabel?: string; mainWindow?: MainWindow; plainHttp?: boolean; reach?: 'direct' | 'relay' | 'offline' }
 export interface Received { at: number; rowId: string; from: string }
-export type Signal = 'seen' | 'notSeen' | 'unknown';
+export type Signal = 'seen' | 'notSeen' | 'unknown' | 'reload';
 export type Copy = 'ready' | 'missing' | 'outdated' | 'managedElsewhere' | 'unknown';
 export interface AppConnection { key: string; name: string; added: boolean }
 export interface Difference { machineId: string; state: DiffState; reason?: string; since: number; changedOn: 'parent' | 'machine' | 'unknown' }

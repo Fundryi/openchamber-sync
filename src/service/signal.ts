@@ -1,4 +1,4 @@
-export type Signal = 'seen' | 'notSeen' | 'unknown';
+export type Signal = 'seen' | 'notSeen' | 'unknown' | 'reload';
 export interface Watch { changed(ms: number): Promise<Signal>; close(): void }
 
 export const EVENTS_PATH = '/api/openchamber/events';

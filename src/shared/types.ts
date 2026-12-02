@@ -4,7 +4,7 @@ export type Surface = 'web' | 'desktop' | 'vscode' | 'mobile';
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export type UnitId = string;
 export type UnitValue = Record<string, Json>;
-export type CategoryId = 'theme' | 'look' | 'sidebar' | 'chat' | 'files' | 'composer' | 'notifications' | 'models' | 'defaultModels' | 'personal' | 'layoutLists';
+export type CategoryId = 'theme' | 'look' | 'sidebar' | 'chat' | 'files' | 'composer' | 'notifications' | 'models' | 'defaultModels' | 'personal' | 'layoutLists' | 'machine';
 export type Schema =
   | { type: 'boolean' }
   | { type: 'number'; min?: number; max?: number; integer?: boolean }
@@ -25,6 +25,7 @@ export interface CatalogEntry {
   requires?: 'model' | 'agent' | 'provider' | 'theme';
   companion?: Readonly<Record<string, Json>>;
   clearWith?: '';
+  scope?: 'instance';
   defaultOn: boolean;
 }
 

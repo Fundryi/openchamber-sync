@@ -9,6 +9,7 @@ import { machineText } from './names.ts';
 import { LockError, PrefsMalformed, PrefsMissing, PrefsUnsupported, projectUnit, readPreferences, writeRows } from './prefs-file.ts';
 import type { PrefsDoc, RowWrite } from './prefs-file.ts';
 import type { FileAnswer, HostAccess, InventoryReader, PackAnswer } from './inventory.ts';
+import { isMachineUnit, MachineFileUnreadable, readMachineValues, writeMachineRows } from './machine-file.ts';
 
 export const PEER_PATHS = { hello: '/peer/hello', claim: '/peer/claim', read: '/peer/read', write: '/peer/write', release: '/peer/release', tab: '/peer/tab', file: '/peer/file', pack: '/peer/pack' } as const;
 export const PEER_TABS = ['extensions', 'accounts', 'harness'] as const;
@@ -25,7 +26,7 @@ export interface PeerItem { rowId: string; value: UnitValue; expectHash: string 
 export interface Hello { version: string; instance: string; managedBy?: { name: string; id: string } }
 export type Refusal = { ok: false; code: 'notManaged' | 'managedElsewhere' | 'invalid' | 'notReady' | 'busy' | 'failed'; text: string; managedBy?: { name: string; id: string } };
 export type ReadAnswer = { ok: true; rows: Values } | Refusal;
-export type WriteAnswer = { ok: true; results: { rowId: string; result: PeerWriteResult }[] } | Refusal;
+export type WriteAnswer = { ok: true; results: { rowId: string; result: PeerWriteResult; text?: string }[] } | Refusal;
 interface ClaimRecord { controlId: string; controlName: string; keyHash: string }
 export interface Received { at: number; rowId: string; from: string }
 
@@ -118,15 +119,27 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
   };
   const authorized = async (body: unknown): Promise<boolean> => (await authorizedClaim(body)) !== undefined;
 
-  const readLocal = async (): Promise<ReadAnswer> => {
+  const machineValues = async (): Promise<Values> => {
     try {
-      return { ok: true, rows: projectRows(await readPreferences(options.instanceDir)) };
+      return await readMachineValues(options.instanceDir);
     } catch (error) {
-      if (error instanceof PrefsMissing) return { ok: true, rows: projectRows(emptyDoc()) };
-      if (error instanceof PrefsMalformed || error instanceof PrefsUnsupported) return NOT_READY;
-      options.log(`reading own settings: ${error instanceof Error ? error.message : String(error)}`);
-      return NOT_READY;
+      options.log(`reading own machine settings: ${error instanceof MachineFileUnreadable ? 'settings.json cannot be read' : error instanceof Error ? error.message : String(error)}`);
+      return {};
     }
+  };
+
+  const readLocal = async (): Promise<ReadAnswer> => {
+    let rows: Values;
+    try {
+      rows = projectRows(await readPreferences(options.instanceDir));
+    } catch (error) {
+      if (error instanceof PrefsMissing) rows = projectRows(emptyDoc());
+      else {
+        if (!(error instanceof PrefsMalformed || error instanceof PrefsUnsupported)) options.log(`reading own settings: ${error instanceof Error ? error.message : String(error)}`);
+        return NOT_READY;
+      }
+    }
+    return { ok: true, rows: { ...rows, ...(await machineValues()) } };
   };
 
   const parseItems = (items: unknown): PeerItem[] | undefined => {
@@ -142,28 +155,54 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
     return parsed;
   };
 
-  const writeLocal = async (items: readonly PeerItem[]): Promise<WriteAnswer> => {
-    const results = new Map<string, PeerWriteResult>();
-    const writes: RowWrite[] = [];
-    for (const item of items) {
-      if (Object.keys(item.value).length === 0 || !validateUnit(item.rowId, item.value).ok) results.set(item.rowId, 'invalid');
-      else writes.push({ unit: item.rowId, expectHash: item.expectHash, value: item.value });
+  const writeMachine = async (writes: readonly RowWrite[], access: HostAccess | undefined, results: Map<string, { result: PeerWriteResult; text?: string }>): Promise<void> => {
+    if (writes.length === 0) return;
+    const inventory = options.inventory;
+    if (!inventory || !access) {
+      for (const { unit } of writes) results.set(unit, { result: 'invalid', text: 'Settings Sync cannot reach OpenChamber on that machine to change its machine settings.' });
+      return;
     }
+    try {
+      const outcome = await writeMachineRows(options.instanceDir, writes, (changes) => inventory.putSettings(access, changes));
+      for (const unit of outcome.written) results.set(unit, { result: 'applied' });
+      for (const unit of outcome.stale) results.set(unit, { result: 'stale' });
+      for (const { unit, reason } of outcome.rejected) results.set(unit, { result: 'invalid', text: reason });
+    } catch (error) {
+      const text = error instanceof MachineFileUnreadable ? 'The settings file on that machine cannot be read by Settings Sync.' : 'Settings Sync on that machine could not change the setting.';
+      if (!(error instanceof MachineFileUnreadable)) options.log(`writing own machine settings: ${error instanceof Error ? error.message : String(error)}`);
+      for (const { unit } of writes) results.set(unit, { result: 'invalid', text });
+    }
+  };
+
+  const writeLocal = async (items: readonly PeerItem[], access?: HostAccess): Promise<WriteAnswer> => {
+    const results = new Map<string, { result: PeerWriteResult; text?: string }>();
+    const writes: RowWrite[] = [];
+    const machineWrites: RowWrite[] = [];
+    for (const item of items) {
+      if (Object.keys(item.value).length === 0 || !validateUnit(item.rowId, item.value).ok) results.set(item.rowId, { result: 'invalid' });
+      else (isMachineUnit(item.rowId) ? machineWrites : writes).push({ unit: item.rowId, expectHash: item.expectHash, value: item.value });
+    }
+    await writeMachine(machineWrites, access, results);
     if (writes.length > 0) {
+      let refusal: Refusal | undefined;
       try {
         const outcome = await write(options.instanceDir, writes);
-        for (const unit of outcome.written) results.set(unit, 'applied');
-        for (const unit of outcome.stale) results.set(unit, 'stale');
-        for (const { unit } of outcome.rejected) results.set(unit, 'invalid');
+        for (const unit of outcome.written) results.set(unit, { result: 'applied' });
+        for (const unit of outcome.stale) results.set(unit, { result: 'stale' });
+        for (const { unit } of outcome.rejected) results.set(unit, { result: 'invalid' });
       } catch (error) {
-        if (error instanceof PrefsMissing) return { ok: false, code: 'notReady', text: 'OpenChamber on that machine has not saved its settings file yet. Change any setting there once, then try again.' };
-        if (error instanceof PrefsMalformed || error instanceof PrefsUnsupported) return NOT_READY;
-        if (error instanceof LockError) return { ok: false, code: 'busy', text: 'The settings file on that machine is busy. Try again.' };
-        options.log(`writing own settings: ${error instanceof Error ? error.message : String(error)}`);
-        return { ok: false, code: 'failed', text: 'Settings Sync on that machine could not save the settings.' };
+        if (error instanceof PrefsMissing) refusal = { ok: false, code: 'notReady', text: 'OpenChamber on that machine has not saved its settings file yet. Change any setting there once, then try again.' };
+        else if (error instanceof PrefsMalformed || error instanceof PrefsUnsupported) refusal = NOT_READY;
+        else if (error instanceof LockError) refusal = { ok: false, code: 'busy', text: 'The settings file on that machine is busy. Try again.' };
+        else {
+          options.log(`writing own settings: ${error instanceof Error ? error.message : String(error)}`);
+          refusal = { ok: false, code: 'failed', text: 'Settings Sync on that machine could not save the settings.' };
+        }
       }
+      if (refusal && machineWrites.length === 0) return refusal;
+      if (refusal) for (const { unit } of writes) results.set(unit, { result: 'invalid', text: refusal.text });
     }
-    return { ok: true, results: items.map((item) => ({ rowId: item.rowId, result: results.get(item.rowId) ?? 'invalid' })) };
+    return { ok: true, results: items.map((item) => ({ rowId: item.rowId, ...(results.get(item.rowId) ?? { result: 'invalid' as const }) })) };
   };
 
   const managedBy = async (): Promise<{ name: string; id: string } | undefined> => {
@@ -200,8 +239,8 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
       const claim = await authorizedClaim(body);
       if (!claim) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
       const items = isRecord(body) ? parseItems(body.items) : undefined;
-      if (items === undefined) return INVALID;
-      const answer = await writeLocal(items);
+      if (items === undefined || !isRecord(body)) return INVALID;
+      const answer = await writeLocal(items, accessOf(body));
       const applied = answer.ok ? answer.results.filter((entry) => entry.result === 'applied').map((entry) => entry.rowId) : [];
       if (applied.length > 0) await noteReceived(applied, claim.controlName);
       return answer;

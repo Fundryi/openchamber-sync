@@ -406,3 +406,14 @@ test('a machine reached through the relay reads Via relay without a warning; Off
   assert.ok(read.ok);
   assert.deepEqual(read.value.machines.map((machine) => machine.reach), ['relay', 'offline']);
 });
+
+test('a copy of machine settings says it is saved and that open windows show it after a reload, next to the usual signal line for other rows', () => {
+  const state = { machines: [{ id: 'srv', name: 'Server' }], rows: [] } as unknown as Parameters<typeof applyNotices>[1];
+  const sent: ApplyItem[] = [{ rowId: 'agentWebToolEnabled', from: 'pc', to: 'srv', fromHash: hash('a'), toHash: hash('b') }, { rowId: 'locale', from: 'pc', to: 'srv', fromHash: hash('a'), toHash: hash('b') }];
+  const notices = applyNotices({ sent, results: [{ rowId: 'agentWebToolEnabled', to: 'srv', result: 'applied', signal: 'reload' }, { rowId: 'locale', to: 'srv', result: 'applied', signal: 'notSeen' }], unknown: [], unsent: [] }, state);
+  assert.deepEqual(notices.map((notice) => [notice.tone, notice.title]), [
+    ['warning', 'Server (all windows) has the new value, but its open windows didn\'t get the signal. Reload them there.'],
+    ['info', 'Saved on Server. Open windows there show it after a reload.'],
+  ]);
+});
+

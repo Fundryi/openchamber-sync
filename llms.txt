@@ -9,7 +9,7 @@ Install: in OpenChamber 2.8.1 or newer, open Settings → Extensions → Add, pa
 - [README](https://github.com/Fundryi/openchamber-sync/blob/main/README.md): overview, screenshots and every section below
 - [Install](https://github.com/Fundryi/openchamber-sync#install): numbered install steps, adding other machines, updating, and steps for an AI agent
 - [How it works](https://github.com/Fundryi/openchamber-sync#how-it-works): managing machine and copies, the parent, differences, Copy buttons, desktop app and browser rows versus phone rows, live update of open windows
-- [What syncs](https://github.com/Fundryi/openchamber-sync#what-syncs): categories, defaults, and what is never synced
+- [What syncs](https://github.com/Fundryi/openchamber-sync#what-syncs): categories (including machine-wide settings such as agent tool switches), defaults, and what is never synced
 - [Security and privacy](https://github.com/Fundryi/openchamber-sync#security-and-privacy): who can reach your machines, where keys are kept, relay and HTTP notes
 - [FAQ](https://github.com/Fundryi/openchamber-sync#faq): common questions
 

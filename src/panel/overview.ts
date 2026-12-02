@@ -9,7 +9,7 @@ import { checkNow, currentTab, renderTab, renderTabBar, tabHeadline } from './ta
 import { bundleApply, bundleNew, bundleTake, cardOrder, columns, copyText, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
 import type { Bundle, Line } from './model.ts';
 import type { App, ApplyItem, Difference, Machine, Row, State } from './types.ts';
-import { capital, closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord } from './words.ts';
+import { capital, closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord, MACHINE_NOTE } from './words.ts';
 
 const selected = new Set<string>();
 const more = new Set<string>();
@@ -19,7 +19,7 @@ const ui: { showAll: boolean; machine?: string; quiet: boolean } = { showAll: fa
 const NAME_REM = 14;
 const MACHINE_REM = 12;
 
-const subOf = (state: State, bundle: Bundle): string => viewNote(bundle.rows.map((row) => row.view), state.separateWindows);
+const subOf = (state: State, bundle: Bundle): string => (bundle.lead.category === 'machine' ? MACHINE_NOTE : viewNote(bundle.rows.map((row) => row.view), state.separateWindows));
 
 const valueLines = (parent: Node, state: State, row: Row, machine: Machine, key: string, strong: boolean): number => {
   const isParent = machine.id === state.parentId;

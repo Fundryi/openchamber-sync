@@ -13,6 +13,9 @@ Found in review or testing, judged not to block version 1: none of them loses da
 - **Fresh machines.** A machine whose OpenChamber has never saved a setting has no preferences file yet; writes to it are refused until one setting is changed there once.
 - **OpenChamber's mirror file.** After taking in a changed preference, OpenChamber also updates its own `settings.json` mirror, the same as after a change in its settings screen.
 
+- **Machine-wide settings go through OpenChamber.** The settings under "This machine's OpenChamber" are read from that machine's `settings.json` and changed through its own OpenChamber settings route, which needs the machine's connection; a machine whose own OpenChamber cannot be reached keeps its value and the copy says so. A browser provider named by an extension that the target does not have falls back to the built-in browser there when an agent uses it.
+- **Settings each window keeps.** Device settings live in each window's own storage and are not compared.
+
 ## Machines
 
 - **Settings Sync on every machine.** A machine without its own copy of Settings Sync is listed but not compared until Install is pressed for it.

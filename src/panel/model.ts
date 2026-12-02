@@ -175,7 +175,7 @@ const RESULT_FALLBACK: Partial<Record<Kind, string>> = {
   offline: 'the machine does not answer',
 };
 const ORDER: readonly Kind[] = ['unknown', 'unsent', 'failed', 'blocked', 'offline', 'stale', 'applied'];
-const SIGNALS: readonly Signal[] = ['notSeen', 'unknown', 'seen'];
+const SIGNALS: readonly Signal[] = ['notSeen', 'unknown', 'seen', 'reload'];
 const WINDOWS: Record<View, readonly string[]> = { all: ['desktop app', 'browser', 'phone'], computer: ['desktop app', 'browser'], desktop: ['desktop app'], web: ['browser'], mobile: ['phone'] };
 const WINDOW_ORDER: readonly string[] = ['desktop app', 'browser', 'phone'];
 
@@ -188,6 +188,7 @@ const SIGNAL_NOTICE: Record<Signal, { tone: NoticeText['tone']; title: (machine:
   seen: { tone: 'success', title: (machine) => `Copied to ${machine}. Open windows there updated.` },
   notSeen: { tone: 'warning', title: (machine) => `${machine} has the new value, but its open windows didn't get the signal. Reload them there.` },
   unknown: { tone: 'info', title: (machine) => `Copied to ${machine}. Couldn't check its open windows; reload them if the change doesn't show.` },
+  reload: { tone: 'info', title: (machine) => `Saved on ${machine}. Open windows there show it after a reload.` },
 };
 
 export const applyNotices = (report: ApplyReport, state: Pick<State, 'machines' | 'rows'>): NoticeText[] => {
@@ -228,7 +229,7 @@ export const applyNotices = (report: ApplyReport, state: Pick<State, 'machines' 
   const copiedNotices = SIGNALS.flatMap((signal) => [...copied.values()].filter((entry) => entry.signal === signal).map((entry): NoticeText => {
     const list = entry.names.slice(0, LISTED);
     if (entry.names.length > LISTED) list.push(`and ${entry.names.length - LISTED} more`);
-    const windows = windowsOf(entry.ids);
+    const windows = signal === 'reload' ? '' : windowsOf(entry.ids);
     return { tone: SIGNAL_NOTICE[signal].tone, title: SIGNAL_NOTICE[signal].title(`${nameOf(entry.to)}${windows ? ` (${windows})` : ''}`), body: closed(list.join('; ')) };
   }));
 

@@ -45,7 +45,12 @@ export const CATEGORY_NOTES: Record<CategoryId, string> = {
   defaultModels: 'Default, small, fallback and walkthrough models',
   personal: 'Prompts, templates and shortcuts',
   layoutLists: 'Sidebar pages and Work Status layout. Often different per machine.',
+  machine: 'Agent tools, message search and session cleanup of the whole machine',
 };
+
+export const MACHINE_LABEL = 'This machine\'s OpenChamber';
+export const MACHINE_NOTE = 'Applies to the whole machine, every window.';
+export const isMachineRow = (id: string): boolean => CATALOG[id.split('@')[0] ?? id]?.scope === 'instance';
 
 export const STATE_BADGES: Record<DiffState, { label: string; tone: 'primary' | 'neutral' | 'error' | 'warning' }> = {
   differs: { label: 'Differs', tone: 'primary' },
