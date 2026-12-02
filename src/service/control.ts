@@ -85,7 +85,6 @@ export interface State {
   separateWindows: boolean;
 }
 export type Answer = { ok: true; state: State; text?: string } | { ok: false; code: string; text: string };
-export type StatusRow = { kind: 'line'; id: string; label: string } | { kind: 'note'; id: string; text: string; tone: 'muted' | 'warning' };
 
 export interface ControlDeps {
   store: Store;
@@ -116,8 +115,6 @@ export interface ControlDeps {
 
 interface ReadState { at: number; seq: number; reachable: boolean; values?: Values; failure?: Failure; copy: CopyState; copyVersion?: string; managedBy?: string; disabled?: boolean }
 
-const STATUS_MAX = 200;
-const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -130,14 +127,6 @@ export const isPlainHttp = (url: string): boolean => {
   } catch {
     return false;
   }
-};
-
-export const statusRows = (state: Pick<State, 'machines' | 'counts' | 'notices'>): { rows: StatusRow[] } => {
-  if (state.machines.length === 0) return { rows: [{ kind: 'note', id: 'sync-setup', text: 'Not set up', tone: 'muted' }] };
-  const warning = state.notices.find((notice) => notice.tone !== 'info');
-  if (warning) return { rows: [{ kind: 'note', id: 'sync-warning', text: clip(warning.text, STATUS_MAX), tone: 'warning' }] };
-  const { differences, new: fresh } = state.counts;
-  return { rows: [{ kind: 'line', id: 'sync-differences', label: `${differences} ${differences === 1 ? 'difference' : 'differences'}, ${fresh} new` }] };
 };
 
 export const peerRequest = (path: string, payload: unknown): { method: 'POST'; path: string; body: string } => ({ method: 'POST', path, body: JSON.stringify(payload) });
@@ -1395,7 +1384,6 @@ export const createControl = (deps: ControlDeps) => {
     },
     controlId,
     state,
-    status: async () => statusRows(await state()),
     add,
     addApp,
     show,

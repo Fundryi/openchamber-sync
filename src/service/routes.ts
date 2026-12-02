@@ -146,7 +146,6 @@ export const createHandler = (options: { token: string; control: Control; peer: 
 
   const routes: Record<string, Route> = {
     'GET /health': { limit: 0, handle: () => ({ ok: true }) },
-    'GET /status': { limit: 0, handle: () => control.status() },
     'GET /state': { limit: 0, handle: () => control.state() },
     'POST /machines/add': panel((body) => {
       const { link } = body;

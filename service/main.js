@@ -4120,8 +4120,6 @@ var ANSWER_MS = 1e4;
 var INSTALL_WAIT_MS = 45000;
 var BRIDGE_REQUEST_MAX = 78000;
 var SECRETS_REFUSED = "The saved access could not be read safely, so Settings Sync does not use it. Its folder must be readable by this user only.";
-var STATUS_MAX = 200;
-var clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 var messageOf4 = (error) => error instanceof Error ? error.message : String(error);
 var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var LOOPBACK2 = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
@@ -4132,15 +4130,6 @@ var isPlainHttp = (url) => {
   } catch {
     return false;
   }
-};
-var statusRows = (state) => {
-  if (state.machines.length === 0)
-    return { rows: [{ kind: "note", id: "sync-setup", text: "Not set up", tone: "muted" }] };
-  const warning = state.notices.find((notice) => notice.tone !== "info");
-  if (warning)
-    return { rows: [{ kind: "note", id: "sync-warning", text: clip(warning.text, STATUS_MAX), tone: "warning" }] };
-  const { differences, new: fresh } = state.counts;
-  return { rows: [{ kind: "line", id: "sync-differences", label: `${differences} ${differences === 1 ? "difference" : "differences"}, ${fresh} new` }] };
 };
 var peerRequest = (path, payload) => ({ method: "POST", path, body: JSON.stringify(payload) });
 var fitsBridge = (path, payload) => {
@@ -5506,7 +5495,6 @@ var createControl = (deps) => {
     },
     controlId,
     state,
-    status: async () => statusRows(await state()),
     add,
     addApp,
     show,
@@ -7490,7 +7478,6 @@ var createHandler = (options) => {
   const panel = (handle, limit = PANEL_MAX_CHARS) => ({ limit, handle: (body) => bounded(handle(objectBody(body))) });
   const routes = {
     "GET /health": { limit: 0, handle: () => ({ ok: true }) },
-    "GET /status": { limit: 0, handle: () => control.status() },
     "GET /state": { limit: 0, handle: () => control.state() },
     "POST /machines/add": panel((body) => {
       const { link } = body;
@@ -7605,7 +7592,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.8.2",
+  version: "0.8.3",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -7629,13 +7616,6 @@ var package_default = {
       },
       page: {
         entry: "panel/index.html",
-        title: "Settings Sync"
-      },
-      statusSection: {
-        source: {
-          path: "/status",
-          interval: 5000
-        },
         title: "Settings Sync"
       },
       service: {

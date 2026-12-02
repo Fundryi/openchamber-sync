@@ -5,13 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { guestStatusViewSchema } from '@openchamber/sdk/schemas';
 import { applyItems } from '../src/service/apply.ts';
 import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } from '../src/service/apply.ts';
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
 import { createAvailability } from '../src/service/availability.ts';
-import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, SWITCHED_OFF, statusRows, THIS_MACHINE_TEXT } from '../src/service/control.ts';
+import { createControl, FROM_REMOTE_INSTANCES, isPlainHttp, RELAY_CONNECTING_TEXT, SWITCHED_OFF, THIS_MACHINE_TEXT } from '../src/service/control.ts';
 import type { RelayInfo } from '../src/service/relay/crypto.ts';
 import { createRelays } from '../src/service/relay/relays.ts';
 import type { Tunnel, TunnelState } from '../src/service/relay/tunnel.ts';
@@ -167,7 +166,6 @@ test('views of one setting with equal values and equal difference states share a
   const padding = (id: string) => kept.rows.find((row) => row.id === id)!.group;
   assert.deepEqual(['padding@desktop', 'padding@web', 'padding@mobile'].map(padding), ['padding@desktop+mobile', 'padding@web', 'padding@desktop+mobile']);
   assert.deepEqual(kept.counts, { differences: 1, new: 1 });
-  assert.deepEqual(statusRows({ machines: [{ id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false, reach: 'direct' as const }], counts: result.counts, notices: [] }).rows, [{ kind: 'line', id: 'sync-differences', label: '4 differences, 4 new' }]);
 });
 
 test('an offline machine shows no values and no differences, and keeps its first-seen times', () => {
@@ -209,17 +207,6 @@ test('the store saves choices atomically, drops unknown entries, and sets aside 
   assert.deepEqual(reset.get().machines, []);
   assert.match(reset.resetNotice ?? '', /could not be read/);
   assert.deepEqual((await fs.readdir(dir)).sort(), [`${FILE_NAME}.unreadable-42`]);
-});
-
-test('every /status answer parses with the app\'s strict status schema', () => {
-  const machine = { id: P, name: 'Parent', online: true, isParent: true, source: 'link' as const, thisMachine: false, copy: 'ready' as const, mainWindow: 'web' as const, plainHttp: false, reach: 'direct' as const };
-  const views = [
-    statusRows({ machines: [], counts: { differences: 0, new: 0 }, notices: [] }),
-    statusRows({ machines: [machine], counts: { differences: 1, new: 0 }, notices: [{ id: 'one-machine', tone: 'info', text: 'Add another machine to compare.' }] }),
-    statusRows({ machines: [machine], counts: { differences: 0, new: 0 }, notices: [{ id: 'x', tone: 'error', text: 'long '.repeat(100) }] }),
-  ];
-  for (const view of views) assert.ok(guestStatusViewSchema.safeParse(view).success, JSON.stringify(view));
-  assert.deepEqual(views[1]!.rows, [{ kind: 'line', id: 'sync-differences', label: '1 difference, 0 new' }]);
 });
 
 test('app connections come from the desktop settings file; anything unreadable or unknown gives none, and relay-only or tokenless hosts are skipped', async (t) => {
@@ -1425,7 +1412,7 @@ test('an install that cannot finish within the budget answers "still installing"
 
 test('every panel route answers within its limit even when the work behind it does not finish', async (t) => {
   const never = new Promise<never>(() => {});
-  const control = { apply: () => never, refresh: () => never, state: async () => ({}), status: async () => ({ rows: [] }) } as unknown as Parameters<typeof createHandler>[0]['control'];
+  const control = { apply: () => never, refresh: () => never, state: async () => ({}) } as unknown as Parameters<typeof createHandler>[0]['control'];
   const server = http.createServer(createHandler({ token: 't', control, peer: {} as never, log: () => {}, routeMs: 100 }));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());

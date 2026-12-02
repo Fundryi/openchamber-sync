@@ -1,6 +1,6 @@
 {
   "name": "openchamber-sync",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   "private": true,
   "type": "module",
@@ -24,13 +24,6 @@
       },
       "page": {
         "entry": "panel/index.html",
-        "title": "Settings Sync"
-      },
-      "statusSection": {
-        "source": {
-          "path": "/status",
-          "interval": 5000
-        },
         "title": "Settings Sync"
       },
       "service": {
