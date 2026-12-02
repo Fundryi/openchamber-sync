@@ -39,7 +39,7 @@ const linkForm = (page: HTMLElement, scope: Scope, state: State, app: App): void
     value: draft.link,
     mono: true,
     password: true,
-    helper: 'Each link works once. It only works on your home network or VPN.',
+    helper: 'Each link works once. It works on your local network or through OpenChamber\'s relay.',
     onChange: (value) => {
       draft.link = value;
       send.update({ disabled: !ready() });

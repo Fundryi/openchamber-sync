@@ -4102,7 +4102,7 @@ var watchSettings = async (doFetch, target, options = {}) => {
 // src/service/control.ts
 var POLL_MS = 30000;
 var READ_BACK_MS = [3000, 15000];
-var NOT_SET_UP = "Not set up yet. Open Settings Sync: the icon with two circling arrows on the right edge of the window.";
+var NOT_SET_UP = "Not set up yet. Open Settings Sync from Pages in the left sidebar.";
 var CHOOSE_PARENT = "Choose a parent machine in Settings Sync.";
 var NEEDS_ATTENTION = "A machine needs attention. Open Settings Sync.";
 var FROM_REMOTE_INSTANCES = "Name and connection come from Settings → Remote Instances.";
@@ -7592,7 +7592,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.8.3",
+  version: "0.9.0",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -7610,13 +7610,12 @@ var package_default = {
       panel: {
         id: "openchamber-sync",
         name: "Settings Sync",
-        icon: "icon.svg",
-        entry: "panel/index.html",
-        mobile: true
+        icon: "icon.svg"
       },
       page: {
         entry: "panel/index.html",
-        title: "Settings Sync"
+        title: "Settings Sync",
+        mobile: true
       },
       service: {
         entry: "service/main.js",

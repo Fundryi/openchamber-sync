@@ -28,7 +28,7 @@ import type { ControlData, HistoryEntry, MachineRecord, MachineSource, Store } f
 
 export const POLL_MS = 30_000;
 export const READ_BACK_MS = [3_000, 15_000] as const;
-export const NOT_SET_UP = 'Not set up yet. Open Settings Sync: the icon with two circling arrows on the right edge of the window.';
+export const NOT_SET_UP = 'Not set up yet. Open Settings Sync from Pages in the left sidebar.';
 export const CHOOSE_PARENT = 'Choose a parent machine in Settings Sync.';
 export const NEEDS_ATTENTION = 'A machine needs attention. Open Settings Sync.';
 export const FROM_REMOTE_INSTANCES = 'Name and connection come from Settings → Remote Instances.';

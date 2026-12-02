@@ -245,13 +245,15 @@ export const STYLE = `
   .ss-bulk { position: sticky; bottom: 0.75rem; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.875rem; border-radius: 12px; background: var(--oc-elevated); color: var(--oc-elevated-fg); box-shadow: 0 0 0 1px var(--oc-sdk-float-edge, rgb(0 0 0 / 0.14)), 0 8px 20px -4px rgb(0 0 0 / 0.25); }
   .ss-bulk-count { flex: 1 1 auto; font-size: 0.8125rem; font-weight: 600; }
 
-  html[data-oc-surface="page"] #root { padding: 1.25rem 2rem 2.5rem; }
-  html[data-oc-surface="page"] .ss-top { margin: -1.25rem -2rem 0; padding: 0.75rem 2rem 0.625rem; }
-  html[data-oc-surface="page"] .ss-scroll { margin: 0 -2rem; padding: 0 2rem 0.25rem; }
-  html[data-oc-surface="page"] .ss-table { max-width: calc(16rem + var(--ss-cols, 3) * 20rem); }
-  html[data-oc-surface="page"] .ss-machines, html[data-oc-surface="page"] .ss-summary { max-width: 52rem; }
-  html[data-oc-surface="page"] .ss-note, html[data-oc-surface="page"] .ss-next, html[data-oc-surface="page"] .ss-intro { max-width: 72ch; }
-  html[data-oc-surface="page"] .ss-bulk { max-width: calc(16rem + var(--ss-cols, 3) * 20rem); }
+  @media (min-width: 521px) {
+    #root { padding: 1.25rem 2rem 2.5rem; }
+    .ss-top { margin: -1.25rem -2rem 0; padding: 0.75rem 2rem 0.625rem; }
+    .ss-scroll { margin: 0 -2rem; padding: 0 2rem 0.25rem; }
+    .ss-table { max-width: calc(16rem + var(--ss-cols, 3) * 20rem); }
+    .ss-machines, .ss-summary { max-width: 52rem; }
+    .ss-note, .ss-next, .ss-intro { max-width: 72ch; }
+    .ss-bulk { max-width: calc(16rem + var(--ss-cols, 3) * 20rem); }
+  }
 
   @media (max-width: 520px) {
     #root { padding: 0.75rem 0.75rem 2rem; }

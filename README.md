@@ -30,9 +30,7 @@ You need OpenChamber 2.8.1 or newer.
    ```
 
 3. OpenChamber asks **"Allow Settings Sync?"** and lists **"Run a local service"**. Press **Allow and enable**. Settings Sync needs this small background program to read and write settings.
-4. Open Settings Sync. Pick either:
-   - **Pages** in the left sidebar → **Settings Sync**, for a full-screen page.
-   - The side panel icon with two circling arrows, on the right edge of the window. This one also works on phones.
+4. Open Settings Sync: left sidebar → **Pages** → **Settings Sync**. It opens as a full-screen page. On a phone, open the sessions and projects list and choose **More** → **Settings Sync**.
 
 <img src="docs/images/pages-entry.png" alt="The Pages list in OpenChamber's left sidebar, with Settings Sync as the last entry" width="400">
 
