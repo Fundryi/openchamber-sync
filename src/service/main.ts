@@ -42,7 +42,7 @@ if (!store.get().controlId) {
 }
 const relays = createRelays({ appVersion: manifest.version, log });
 const inventory = createInventory({ instanceDir, log });
-const peer = createPeer({ instanceDir, dataDir, version: manifest.version, instanceId: () => store.get().controlId ?? '', inventory, log });
+const peer = createPeer({ instanceDir, dataDir, version: manifest.version, instanceId: () => store.get().controlId ?? '', managesOthers: () => control.managesOthers(), inventory, log });
 
 const control = createControl({
   store,

@@ -106,7 +106,7 @@ export const renderMachineList = (root: HTMLElement, scope: Scope, state: State,
     add(line, h('span', 'ss-row-sub', `Not synced: ${hidden.name} ·`));
     scope.hold(mountButton(line, {
       label: 'Sync again',
-      variant: 'ghost',
+      variant: 'outline',
       size: 'sm',
       onClick: () => void app.act(() => app.client.show(hidden.key, hidden.name), `Could not sync ${hidden.name} again`, { tone: 'success', title: `${hidden.name} is synced again` }),
     }));

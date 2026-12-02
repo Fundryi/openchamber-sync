@@ -1,5 +1,5 @@
 import { mountButton, mountTextField } from '@openchamber/sdk/ui';
-import { add, back, box, h, heading, next, note, step, steps } from './dom.ts';
+import { add, back, BACK_TO_MACHINES, box, h, heading, next, note, step, steps } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { draft, takeLink } from './draft.ts';
 import type { App, State } from './types.ts';
@@ -66,7 +66,7 @@ export const renderAdd = (root: HTMLElement, scope: Scope, state: State, app: Ap
     add(page, h('p', 'ss-intro', 'See the OpenChamber settings of your machines side by side. Copy a setting from one machine to another with one click; nothing changes on its own.'));
     add(page, h('h3', 'ss-h', 'Add a machine'));
   } else {
-    back(page, scope, () => app.go({ kind: 'overview' }));
+    back(page, BACK_TO_MACHINES, () => app.go({ kind: 'overview' }));
     heading(page, 'Add a machine');
   }
 

@@ -556,7 +556,7 @@ const loadDiff = (app: App, machine: string, file: string): void => {
 
 export const renderFile = (root: HTMLElement, scope: Scope, state: State, screen: Extract<Screen, { kind: 'file' }>, app: App): void => {
   const page = box(root, 'ss-page ss-page-wide');
-  back(page, scope, () => app.go({ kind: 'overview' }));
+  back(page, `Back to ${TABS.find((tab) => tab.id === tabs.current)?.label ?? 'all machines'}`, () => app.go({ kind: 'overview' }));
   const parent = parentOf(state);
   const machine = state.machines.find((entry) => entry.id === screen.machine);
   const head = box(page, 'ss-head');

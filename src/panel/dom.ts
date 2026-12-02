@@ -72,8 +72,20 @@ export const labelled = (parent: Node, label: string, text: string, className?: 
   return node;
 };
 
-export const back = (parent: Element, scope: Scope, onClick: () => void): void => {
-  scope.hold(mountButton(box(parent, 'ss-back'), { label: 'Back', variant: 'ghost', size: 'sm', onClick }));
+export const BACK_TO_MACHINES = 'Back to all machines';
+const SVG = 'http://www.w3.org/2000/svg';
+
+export const back = (parent: Element, label: string, onClick: () => void): HTMLButtonElement => {
+  const button = add(box(parent, 'ss-back'), h('button', 'ss-back-btn'));
+  button.type = 'button';
+  const icon = add(button, document.createElementNS(SVG, 'svg'));
+  icon.setAttribute('viewBox', '0 0 16 16');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = add(icon, document.createElementNS(SVG, 'path'));
+  path.setAttribute('d', 'M10 3.5 5.5 8l4.5 4.5');
+  add(button, h('span', undefined, label));
+  button.addEventListener('click', onClick);
+  return button;
 };
 
 export const STYLE = `
@@ -88,7 +100,11 @@ export const STYLE = `
   .ss-screen { display: flex; flex-direction: column; gap: 0.875rem; min-width: 0; }
   .ss-screen[inert] { opacity: 0.6; }
   .ss-page { display: flex; flex-direction: column; gap: 0.875rem; max-width: 34rem; }
-  .ss-back { margin: -0.25rem 0 -0.375rem -0.625rem; }
+  .ss-back { display: flex; justify-content: flex-start; }
+  .ss-back-btn { display: inline-flex; align-items: center; gap: 0.375rem; height: 2rem; padding: 0 0.75rem 0 0.5rem; border: 1px solid color-mix(in srgb, var(--oc-primary) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--oc-primary) 12%, transparent); color: var(--oc-primary-text, var(--oc-primary)); font: 600 0.8125rem/1 var(--oc-font, inherit); cursor: pointer; }
+  .ss-back-btn:hover { background: color-mix(in srgb, var(--oc-primary) 20%, transparent); }
+  .ss-back-btn:focus-visible { outline: 2px solid var(--oc-focus, var(--oc-primary)); outline-offset: 2px; }
+  .ss-back-btn svg { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .ss-head { display: flex; flex-direction: column; gap: 0.125rem; }
   .ss-h { font-size: 1rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
   .ss-lead { font-size: 0.8125rem; color: var(--oc-muted); }
@@ -265,6 +281,7 @@ export const STYLE = `
     .ss-bulk-count { grid-column: 1 / -1; }
     .ss-bulk > .oc-sdk-btn { width: 100%; height: 2.75rem; }
     .ss-row { grid-template-columns: minmax(0, 1fr); }
+    .ss-back-btn { height: 2.75rem; padding: 0 1rem 0 0.75rem; }
     .ss-mrow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main action" "status action" "copy copy"; }
     .ss-mrow-main { grid-area: main; }
     .ss-mrow-status { grid-area: status; }

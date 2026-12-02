@@ -3057,7 +3057,8 @@ var createPeer = (options) => {
     managedBy,
     async hello() {
       const owner = await managedBy();
-      return { version: options.version, instance: options.instanceId(), ...owner ? { managedBy: owner } : {} };
+      const manages = await (options.managesOthers?.() ?? Promise.resolve(false)).catch(() => false);
+      return { version: options.version, instance: options.instanceId(), ...owner ? { managedBy: owner } : {}, ...manages ? { manages: true } : {} };
     },
     async claim(body) {
       if (!isRecord6(body) || typeof body.controlId !== "string" || !HEX16.test(body.controlId) || typeof body.key !== "string" || !HEX64.test(body.key))
@@ -4708,7 +4709,7 @@ var createControl = (deps) => {
     if (body.instance === controlId())
       selfIds.add(target.id);
     const owner = isRecord9(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
-    return { kind: "hello", hello: { version: body.version, instance: body.instance, ...owner ? { managedBy: owner } : {} } };
+    return { kind: "hello", hello: { version: body.version, instance: body.instance, ...owner ? { managedBy: owner } : {}, ...body.manages === true ? { manages: true } : {} } };
   };
   const peerRead = async (id) => {
     const record = machine(id);
@@ -4873,16 +4874,40 @@ var createControl = (deps) => {
       await deps.secrets.delete(claimNameOf(id)).catch(() => {});
     return { ok: false, ambiguous: !refused, text: sent.ok ? `Settings Sync on ${target.name} did not accept this machine.` : sent.error, ...owner ? { managedBy: owner } : {} };
   };
+  const managesOthers = async () => {
+    for (const item of data().machines) {
+      if (isLocal(item) || isThisMachine(item))
+        continue;
+      const copy = reads.get(item.id)?.copy;
+      if (copy === "managedElsewhere" || copy === "missing")
+        continue;
+      if (await claimKeyOf(item.id) !== undefined)
+        return true;
+    }
+    return false;
+  };
   const claimIfFree = async (id) => {
     const target = await targetOf(id);
     if ("ok" in target)
       return;
     const greeted = await hello(target);
-    if (greeted.kind === "hello" && greeted.hello.version === deps.version && (greeted.hello.managedBy === undefined || greeted.hello.managedBy.id === controlId())) {
+    if (greeted.kind !== "hello")
+      return;
+    if (greeted.hello.managedBy === undefined) {
+      const owner = await deps.peer.managedBy().catch(() => {
+        return;
+      });
+      if (greeted.hello.manages === true || owner?.id === greeted.hello.instance) {
+        deps.log(`not claiming ${id}: it manages other machines`);
+        return "manager";
+      }
+    }
+    if (greeted.hello.version === deps.version && (greeted.hello.managedBy === undefined || greeted.hello.managedBy.id === controlId())) {
       const claimed = await claim(id, target);
       if (!claimed.ok)
         deps.log(`claiming ${id} did not work`);
     }
+    return;
   };
   const removeRecord = async (record) => {
     await deps.store.update((draft) => {
@@ -5248,6 +5273,7 @@ var createControl = (deps) => {
       }
       return;
     };
+    const updating = reads.get(id)?.copy === "outdated" || reads.get(id)?.copyVersion !== undefined;
     const options = { zip: deps.packageZip, enable: reads.get(id)?.disabled === true, signal: stopSignal.signal, log: deps.log };
     const first = await installPackage(doFetch, target, { ...options, ...deps.gitUrl ? { gitUrl: deps.gitUrl } : {} });
     if (!first.ok)
@@ -5266,7 +5292,10 @@ var createControl = (deps) => {
       await readAll([id]);
       return refusal("installFailed", `Settings Sync was copied to ${record.name} but has not started there yet. Check again in a minute.`);
     }
-    await claimIfFree(id);
+    if (await claimIfFree(id) === "manager") {
+      const kept = `${updating ? "Updated" : "Installed"} Settings Sync on ${record.name}. ${record.name} manages other machines, so it stays the main machine for them.`;
+      note = note === undefined ? kept : `${kept} ${note}`;
+    }
     await deps.store.update((draft) => {
       history(draft, `Installed Settings Sync on ${record.name}.`, { to: id });
     });
@@ -5301,6 +5330,10 @@ var createControl = (deps) => {
     const target = await targetOf(id);
     if ("ok" in target)
       return refusal(targetCode(target, "claimRefused"), target.error);
+    const greeted = await hello(target);
+    if (greeted.kind === "hello" && greeted.hello.manages === true && greeted.hello.managedBy?.id !== controlId()) {
+      return refusal("managesOthers", `${record.name} manages other machines. Open Settings Sync on ${record.name} and take the machines it manages out of its list first (Stop syncing or Remove), or keep ${record.name} as the main machine.`);
+    }
     const claimed = await claim(id, target);
     if (!claimed.ok) {
       if (claimed.managedBy !== undefined)
@@ -5667,6 +5700,7 @@ var createControl = (deps) => {
       await Promise.race([Promise.all([queue, polling]), new Promise((resolve) => setTimeout(resolve, 5000))]);
     },
     controlId,
+    managesOthers,
     state,
     add,
     addApp,
@@ -7783,7 +7817,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.10.0",
+  version: "0.10.1",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -7857,7 +7891,7 @@ if (!store.get().controlId) {
 }
 var relays = createRelays({ appVersion: package_default.version, log });
 var inventory = createInventory({ instanceDir, log });
-var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", inventory, log });
+var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", managesOthers: () => control.managesOthers(), inventory, log });
 var control = createControl({
   store,
   secrets: cacheSecrets(await openSecrets(dataDir)),

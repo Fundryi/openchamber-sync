@@ -1,5 +1,5 @@
 import { mountBadge, mountButton, mountSwitch, mountTextField } from '@openchamber/sdk/ui';
-import { add, back, box, h, note, sectionTitle } from './dom.ts';
+import { add, back, BACK_TO_MACHINES, box, h, note, sectionTitle } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { keptBundles } from './model.ts';
 import { keepRows } from './overview.ts';
@@ -13,7 +13,7 @@ export const renderMachine = (root: HTMLElement, scope: Scope, state: State, mac
   if (ui.id !== machine.id) Object.assign(ui, { id: machine.id, name: machine.name, removing: false });
   const isParent = machine.id === state.parentId;
   const page = box(root, 'ss-page');
-  back(page, scope, () => app.go({ kind: 'overview' }));
+  back(page, BACK_TO_MACHINES, () => app.go({ kind: 'overview' }));
 
   const head = box(page, 'ss-head');
   const title = box(head, 'ss-card-head');

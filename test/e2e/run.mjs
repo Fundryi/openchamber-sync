@@ -462,7 +462,7 @@ async function checkConnection(instance, deviceId, source) {
   const how = source === 'app' ? "Uses your desktop app's connection (Settings → Remote Instances)." : 'Uses a device link.';
   await panel.getByText(`${how} On ${instance.label} it is the device '${expectedLabel}'.`, { exact: true }).waitFor();
   if (source === 'app') assert.equal(await button(panel, 'Rename').count(), 0, 'App machines cannot be renamed from the panel');
-  await button(panel, 'Back').click();
+  await button(panel, 'Back to all machines').click();
   if (source === 'app') assert.equal((await bridge('/machines/rename', { id: machineIn(await state(), instance).id, name: 'Other name' })).code, 'notRenamable');
 }
 
@@ -553,7 +553,7 @@ async function setLookFollowing(instance, on) {
     const view = await state();
     return view.follow[machineIn(view, instance).id]?.categories.look === on;
   });
-  await button(panel, 'Back').click();
+  await button(panel, 'Back to all machines').click();
 }
 
 async function showAll() {
@@ -575,7 +575,7 @@ async function expectHistory(after, instance) {
   await panel.getByText(`Copied Font size (Desktop app) from ${c.label} to ${instance.label}`, { exact: true }).waitFor();
   await panel.getByText(`Copied Font size (Browser) from ${c.label} to ${instance.label}`, { exact: true }).waitFor();
   await screenshot(controlPage, '03-history');
-  await button(panel, 'Back').click();
+  await button(panel, 'Back to all machines').click();
 }
 
 async function modelFixture() {
@@ -619,7 +619,7 @@ async function checkUnreadyCopies() {
     assert.equal(await cell.getByRole('button').count(), 0, 'No compare actions without a ready copy');
     await settingsButton(instance).click();
     await panel.getByText(notReadyCopy(instance), { exact: true }).waitFor();
-    await button(panel, 'Back').click();
+    await button(panel, 'Back to all machines').click();
   }
   await screenshot(controlPage, '01-missing-copies');
   const phone = await open(c, { mobile: true });
@@ -925,7 +925,7 @@ const steps = [
     const refusedRemoval = await bridge('/machines/remove', { id: thisPc.id });
     assert.equal(refusedRemoval.ok, false);
     assert.equal(refusedRemoval.code, 'thisMachine');
-    await button(panel, 'Back').click();
+    await button(panel, 'Back to all machines').click();
     await button(panel, 'Add a machine').click();
     await panel.getByRole('heading', { name: 'Add a machine from Remote Instances', exact: true }).waitFor();
     const appButton = panel.getByRole('button', { name: `Add ${a.label}`, exact: true });
@@ -949,7 +949,7 @@ const steps = [
     await checkConnection(a, appConnections.remoteClientId, 'app');
     await button(panel, 'Add a machine').click();
     await panel.getByText('All your Remote Instances are added.', { exact: true }).waitFor();
-    await button(panel, 'Back').click();
+    await button(panel, 'Back to all machines').click();
     const hPairing = await pairingFor(l);
     try {
       await addMachine(hPairing.link, l);

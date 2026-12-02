@@ -520,7 +520,7 @@ export const createControl = (deps: ControlDeps) => {
     if (answer.status !== 200 || !isRecord(body) || typeof body.version !== 'string' || typeof body.instance !== 'string') return { kind: 'outdated' };
     if (body.instance === controlId()) selfIds.add(target.id);
     const owner = isRecord(body.managedBy) && typeof body.managedBy.name === 'string' && typeof body.managedBy.id === 'string' ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
-    return { kind: 'hello', hello: { version: body.version, instance: body.instance, ...(owner ? { managedBy: owner } : {}) } };
+    return { kind: 'hello', hello: { version: body.version, instance: body.instance, ...(owner ? { managedBy: owner } : {}), ...(body.manages === true ? { manages: true as const } : {}) } };
   };
 
   const peerRead = async (id: string): Promise<{ rows: Values } | Omit<ReadState, 'at' | 'seq'>> => {
@@ -675,14 +675,33 @@ export const createControl = (deps: ControlDeps) => {
     return { ok: false, ambiguous: !refused, text: sent.ok ? `Settings Sync on ${target.name} did not accept this machine.` : sent.error, ...(owner ? { managedBy: owner } : {}) };
   };
 
-  const claimIfFree = async (id: string): Promise<void> => {
+  const managesOthers = async (): Promise<boolean> => {
+    for (const item of data().machines) {
+      if (isLocal(item) || isThisMachine(item)) continue;
+      const copy = reads.get(item.id)?.copy;
+      if (copy === 'managedElsewhere' || copy === 'missing') continue;
+      if (await claimKeyOf(item.id) !== undefined) return true;
+    }
+    return false;
+  };
+
+  const claimIfFree = async (id: string): Promise<'manager' | undefined> => {
     const target = await targetOf(id);
-    if ('ok' in target) return;
+    if ('ok' in target) return undefined;
     const greeted = await hello(target);
-    if (greeted.kind === 'hello' && greeted.hello.version === deps.version && (greeted.hello.managedBy === undefined || greeted.hello.managedBy.id === controlId())) {
+    if (greeted.kind !== 'hello') return undefined;
+    if (greeted.hello.managedBy === undefined) {
+      const owner = await deps.peer.managedBy().catch(() => undefined);
+      if (greeted.hello.manages === true || owner?.id === greeted.hello.instance) {
+        deps.log(`not claiming ${id}: it manages other machines`);
+        return 'manager';
+      }
+    }
+    if (greeted.hello.version === deps.version && (greeted.hello.managedBy === undefined || greeted.hello.managedBy.id === controlId())) {
       const claimed = await claim(id, target);
       if (!claimed.ok) deps.log(`claiming ${id} did not work`);
     }
+    return undefined;
   };
 
   const removeRecord = async (record: MachineRecord): Promise<void> => {
@@ -1002,6 +1021,7 @@ export const createControl = (deps: ControlDeps) => {
       }
       return undefined;
     };
+    const updating = reads.get(id)?.copy === 'outdated' || reads.get(id)?.copyVersion !== undefined;
     const options = { zip: deps.packageZip, enable: reads.get(id)?.disabled === true, signal: stopSignal.signal, log: deps.log };
     const first = await installPackage(doFetch, target, { ...options, ...(deps.gitUrl ? { gitUrl: deps.gitUrl } : {}) });
     if (!first.ok) return refusal(first.code, first.error);
@@ -1018,7 +1038,10 @@ export const createControl = (deps: ControlDeps) => {
       await readAll([id]);
       return refusal('installFailed', `Settings Sync was copied to ${record.name} but has not started there yet. Check again in a minute.`);
     }
-    await claimIfFree(id);
+    if (await claimIfFree(id) === 'manager') {
+      const kept = `${updating ? 'Updated' : 'Installed'} Settings Sync on ${record.name}. ${record.name} manages other machines, so it stays the main machine for them.`;
+      note = note === undefined ? kept : `${kept} ${note}`;
+    }
     await deps.store.update((draft) => {
       history(draft, `Installed Settings Sync on ${record.name}.`, { to: id });
     });
@@ -1048,6 +1071,10 @@ export const createControl = (deps: ControlDeps) => {
     if (isThisMachine(record)) return answer();
     const target = await targetOf(id);
     if ('ok' in target) return refusal(targetCode(target, 'claimRefused'), target.error);
+    const greeted = await hello(target);
+    if (greeted.kind === 'hello' && greeted.hello.manages === true && greeted.hello.managedBy?.id !== controlId()) {
+      return refusal('managesOthers', `${record.name} manages other machines. Open Settings Sync on ${record.name} and take the machines it manages out of its list first (Stop syncing or Remove), or keep ${record.name} as the main machine.`);
+    }
     const claimed = await claim(id, target);
     if (!claimed.ok) {
       if (claimed.managedBy !== undefined) return refusal('managedElsewhere', `${record.name} is managed from ${claimed.managedBy}. On ${record.name}, open Settings Sync and choose Manage from here instead, then try again.`);
@@ -1393,6 +1420,7 @@ export const createControl = (deps: ControlDeps) => {
       await Promise.race([Promise.all([queue, polling]), new Promise((resolve) => setTimeout(resolve, 5_000))]);
     },
     controlId,
+    managesOthers,
     state,
     add,
     addApp,

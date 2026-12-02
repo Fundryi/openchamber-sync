@@ -33,7 +33,7 @@ export const renderManaged = (root: HTMLElement, scope: Scope, state: State, man
   if (!ui.confirming) {
     scope.hold(mountButton(box(bottom, 'ss-cell-actions'), {
       label: 'Manage from here instead',
-      variant: 'ghost',
+      variant: 'outline',
       size: 'sm',
       onClick: () => {
         ui.confirming = true;

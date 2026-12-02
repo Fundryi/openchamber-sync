@@ -23,7 +23,7 @@ export const NOT_MANAGED = 'Settings Sync on this machine is not managed from th
 
 export type PeerWriteResult = 'applied' | 'stale' | 'invalid';
 export interface PeerItem { rowId: string; value: UnitValue; expectHash: string }
-export interface Hello { version: string; instance: string; managedBy?: { name: string; id: string } }
+export interface Hello { version: string; instance: string; managedBy?: { name: string; id: string }; manages?: true }
 export type Refusal = { ok: false; code: 'notManaged' | 'managedElsewhere' | 'invalid' | 'notReady' | 'busy' | 'failed'; text: string; managedBy?: { name: string; id: string } };
 export type ReadAnswer = { ok: true; rows: Values } | Refusal;
 export type WriteAnswer = { ok: true; results: { rowId: string; result: PeerWriteResult; text?: string }[] } | Refusal;
@@ -51,7 +51,7 @@ const accessOf = (body: Record<string, unknown>): HostAccess | undefined => {
   return { bearer: body.bearer, ...(typeof body.serverId === 'string' ? { serverId: body.serverId } : {}) };
 };
 
-export const createPeer = (options: { instanceDir: string; dataDir: string; version: string; instanceId: () => string; inventory?: InventoryReader; write?: typeof writeRows; now?: () => number; log: (message: string) => void }) => {
+export const createPeer = (options: { instanceDir: string; dataDir: string; version: string; instanceId: () => string; managesOthers?: () => Promise<boolean>; inventory?: InventoryReader; write?: typeof writeRows; now?: () => number; log: (message: string) => void }) => {
   const write = options.write ?? writeRows;
   const now = options.now ?? Date.now;
   const claimFile = path.join(options.dataDir, CLAIM_FILE);
@@ -216,7 +216,8 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
     managedBy,
     async hello(): Promise<Hello> {
       const owner = await managedBy();
-      return { version: options.version, instance: options.instanceId(), ...(owner ? { managedBy: owner } : {}) };
+      const manages = await (options.managesOthers?.() ?? Promise.resolve(false)).catch(() => false);
+      return { version: options.version, instance: options.instanceId(), ...(owner ? { managedBy: owner } : {}), ...(manages ? { manages: true as const } : {}) };
     },
     async claim(body: unknown): Promise<{ ok: true } | Refusal> {
       if (!isRecord(body) || typeof body.controlId !== 'string' || !HEX16.test(body.controlId) || typeof body.key !== 'string' || !HEX64.test(body.key)) return INVALID;

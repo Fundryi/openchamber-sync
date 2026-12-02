@@ -158,9 +158,9 @@ const shared = (root: HTMLElement, scope: Scope, state: State, app: App): void =
     },
   }));
   if (state.appConnections.length === 0) scope.hold(mountButton(bar, { label: 'Add a machine', variant: alone ? 'default' : 'outline', size: 'sm', onClick: () => app.go({ kind: 'add' }) }));
-  scope.hold(mountButton(bar, { label: 'History', variant: 'ghost', size: 'sm', onClick: () => app.go({ kind: 'history' }) }));
+  scope.hold(mountButton(bar, { label: 'History', variant: 'outline', size: 'sm', onClick: () => app.go({ kind: 'history' }) }));
   box(bar, 'ss-grow');
-  scope.hold(mountButton(bar, { label: 'Check now', variant: 'ghost', size: 'sm', onClick: () => void checkNow(app) }));
+  scope.hold(mountButton(bar, { label: 'Check now', variant: 'outline', size: 'sm', onClick: () => void checkNow(app) }));
 };
 
 const top = (root: HTMLElement, scope: Scope, state: State, app: App): void => {

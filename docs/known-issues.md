@@ -18,6 +18,7 @@ Found in review or testing, judged not to block version 1: none of them loses da
 
 ## Machines
 
+- **Managers are never claimed on their own.** A newly listed machine is claimed automatically only when its Settings Sync is free and manages no other machine; otherwise it waits for Manage from here, which refuses a machine that manages others. Install and Update follow the same rule: they install or update, and leave a manager unclaimed. Two machines that list each other at the very same moment can still both claim the other.
 - **Settings Sync on every machine.** A machine without its own copy of Settings Sync is listed but not compared until Install is pressed for it.
 - **Updates follow the version.** "Update there" appears only when the package version differs.
 - **Device-link machines.** A machine added by device link (not from Remote Instances) keeps that machine's key in an owner-only file on the managing machine.

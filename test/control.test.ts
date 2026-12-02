@@ -413,6 +413,7 @@ test('apply refuses stale, default, blocked, invalid and off-parent items withou
 });
 
 interface Remote {
+  manages?: boolean;
   url: string;
   token: string;
   serverId: string;
@@ -616,7 +617,7 @@ const world = async (t: TestContext) => {
       assert.equal(body.replace === true, listed);
       const version = target.gitVersion ?? VERSION;
       target.version = version;
-      target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version, instanceId: () => target.instanceId, log: () => {} });
+      target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version, instanceId: () => target.instanceId, ...(target.manages ? { managesOthers: async () => true } : {}), log: () => {} });
       return Response.json({ guest: { id: 'openchamber-sync' } }, { status: listed ? 200 : 201 });
     }
     if (url.pathname === '/api/guests/upload') {
@@ -625,7 +626,7 @@ const world = async (t: TestContext) => {
       assert.equal(new Headers(init?.headers).get('content-type'), 'application/octet-stream');
       target.uploads += 1;
       target.version = VERSION;
-      target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: VERSION, instanceId: () => target.instanceId, log: () => {} });
+      target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: VERSION, instanceId: () => target.instanceId, ...(target.manages ? { managesOthers: async () => true } : {}), log: () => {} });
       return Response.json({ guest: { id: 'openchamber-sync' } }, { status: 201 });
     }
     if (url.pathname === '/api/guests/openchamber-sync/capabilities') {
@@ -660,7 +661,7 @@ const world = async (t: TestContext) => {
     if (options.localFields) await fs.writeFile(path.join(dir, 'preferences.json'), prefs(options.localFields));
     const store = await openStore(path.join(dir, 'data'));
     const { secrets, map } = memorySecrets();
-    const peer = createPeer({ instanceDir: dir, dataDir: path.join(dir, 'data'), version: VERSION, instanceId: () => store.get().controlId ?? '', log: () => {} });
+    const peer = createPeer({ instanceDir: dir, dataDir: path.join(dir, 'data'), version: VERSION, instanceId: () => store.get().controlId ?? '', managesOthers: () => made.managesOthers(), log: () => {} });
     const ids = ['00000000000000c1', '00000000000000d2', '00000000000000e3', '00000000000000f4', '00000000000000a5'];
     let keys = 0;
     const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
@@ -1289,7 +1290,7 @@ test('install asks the target to clone from Git first, without replace on a fres
   assert.equal(state.machines[0]!.copy, 'ready');
   assert.deepEqual((await target.peer!.hello()).managedBy?.id, c.control.controlId());
   target.version = '0.0.1';
-  target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: '0.0.1', instanceId: () => target.instanceId, log: () => {} });
+  target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: '0.0.1', instanceId: () => target.instanceId, ...(target.manages ? { managesOthers: async () => true } : {}), log: () => {} });
   assert.equal(ok(await c.control.refresh()).machines[0]!.copy, 'outdated');
   ok(await c.control.install(id));
   assert.deepEqual(target.gitInstalls!.at(-1), { url: GIT_URL, replace: true });
@@ -1693,5 +1694,66 @@ test('machine settings are saved without waiting for an open-window signal; a mi
   assert.deepEqual(mixed.results.map((result) => [result.rowId, result.result, result.signal]).sort(), [['agentImageToolEnabled', 'applied', 'reload'], ['locale', 'applied', 'seen']]);
   assert.equal(target.streams!.length, 1);
   assert.deepEqual(puts, [{ agentWebToolEnabled: false }, { agentImageToolEnabled: false }]);
+});
+
+test('a newly added free copy is claimed only when it manages no other machine; a manager stays in the Manage from here state and take-over refuses it', async (t) => {
+  const w = await world(t);
+  const plain = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
+  const manager = await w.remote('http://192.0.2.31:3000', { fields: { locale: 'en' } });
+  manager.peer = createPeer({ instanceDir: manager.dir, dataDir: path.join(manager.dir, 'data'), version: VERSION, instanceId: () => manager.instanceId, managesOthers: async () => true, log: () => {} });
+  const c = await w.control({ connections: [
+    { key: 'srv', name: 'Server', url: REMOTE_URL, token: plain.token },
+    { key: 'pc', name: 'Main PC', url: 'http://192.0.2.31:3000', token: manager.token },
+  ] });
+  await c.control.start();
+  const state = await c.control.state();
+  const server = state.machines.find((machine) => machine.name === 'Server')!;
+  const pc = state.machines.find((machine) => machine.name === 'Main PC')!;
+  assert.equal(server.copy, 'ready');
+  assert.equal((await plain.peer!.hello()).managedBy?.id, c.control.controlId());
+  assert.deepEqual([pc.copy, pc.managedBy], ['managedElsewhere', undefined]);
+  assert.equal((await manager.peer!.hello()).managedBy, undefined);
+  assert.deepEqual(await c.control.takeOver(pc.id), { ok: false, code: 'managesOthers', text: 'Main PC manages other machines. Open Settings Sync on Main PC and take the machines it manages out of its list first (Stop syncing or Remove), or keep Main PC as the main machine.' });
+  assert.equal((await manager.peer!.hello()).managedBy, undefined);
+  manager.version = '0.0.1';
+  manager.manages = true;
+  manager.peer = createPeer({ instanceDir: manager.dir, dataDir: path.join(manager.dir, 'data'), version: '0.0.1', instanceId: () => manager.instanceId, managesOthers: async () => true, log: () => {} });
+  ok(await c.control.refresh());
+  const updated = await c.control.install(pc.id);
+  assert.ok(updated.ok, JSON.stringify(updated));
+  assert.equal(updated.text, 'Updated Settings Sync on Main PC. Main PC manages other machines, so it stays the main machine for them.');
+  assert.equal(manager.uploads, 1);
+  assert.equal((await manager.peer!.hello()).managedBy, undefined);
+  const said = await c.peer.hello();
+  assert.deepEqual(Object.keys(said).sort(), ['instance', 'manages', 'version']);
+  assert.equal(said.manages, true);
+  const text = JSON.stringify(said);
+  for (const leak of [server.id, 'Server', plain.token, plain.instanceId, plain.url]) assert.ok(!text.includes(leak), leak);
+});
+
+test('two machines that add each other do not end up managing each other', async (t) => {
+  const w = await world(t);
+  const a = await w.control();
+  const b = await w.control();
+  const urlA = 'http://192.0.2.41:3000';
+  const urlB = 'http://192.0.2.42:3000';
+  const remoteA = await w.remote(urlA);
+  const remoteB = await w.remote(urlB);
+  await a.control.start();
+  await b.control.start();
+  remoteA.peer = a.peer;
+  remoteB.peer = b.peer;
+  remoteA.serverId = 'server-a';
+  remoteB.serverId = 'server-b';
+  a.setConnections([{ key: 'b', name: 'Mac', url: urlB, token: remoteB.token }]);
+  ok(await a.control.refresh());
+  b.setConnections([{ key: 'a', name: 'PC', url: urlA, token: remoteA.token }]);
+  ok(await b.control.refresh());
+  ok(await a.control.refresh());
+  assert.equal((await b.peer.hello()).managedBy?.id, a.control.controlId());
+  assert.equal((await a.peer.hello()).managedBy, undefined);
+  const fromB = (await b.control.state()).machines.find((machine) => machine.name === 'PC')!;
+  assert.deepEqual([fromB.copy, fromB.managedBy], ['managedElsewhere', undefined]);
+  assert.equal((await a.control.state()).machines.find((machine) => machine.name === 'Mac')!.copy, 'ready');
 });
 
