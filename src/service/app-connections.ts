@@ -39,7 +39,7 @@ export const parseAppConnections = (root: unknown): AppConnection[] => {
   const connections: AppConnection[] = [];
   const port = root.desktopLocalPort;
   const localToken = text(root.desktopLocalClientToken);
-  if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536 && localToken) {
+  if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536) {
     connections.push({ key: LOCAL_KEY, name: LOCAL_NAME, url: `http://127.0.0.1:${port}`, token: localToken });
   }
   const hosts = Array.isArray(root.desktopHosts) ? root.desktopHosts.slice(0, MAX_HOSTS) : [];

@@ -2,7 +2,7 @@
 import { randomBytes as randomBytes3 } from "node:crypto";
 import http from "node:http";
 import os3 from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -384,7 +384,7 @@ var parseAppConnections = (root) => {
   const connections = [];
   const port = root.desktopLocalPort;
   const localToken = text2(root.desktopLocalClientToken);
-  if (typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536 && localToken) {
+  if (typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536) {
     connections.push({ key: LOCAL_KEY, name: LOCAL_NAME, url: `http://127.0.0.1:${port}`, token: localToken });
   }
   const hosts = Array.isArray(root.desktopHosts) ? root.desktopHosts.slice(0, MAX_HOSTS) : [];
@@ -2475,15 +2475,122 @@ var CAPABILITY_WORDS = {
 };
 var capabilityWords = (ids) => ids.map((id) => CAPABILITY_WORDS[id] ?? id);
 
+// src/service/own-auth.ts
+import { promises as fs3 } from "node:fs";
+import path3 from "node:path";
+var MAX_SETTINGS_BYTES3 = 8 * 1024 * 1024;
+var LOGIN_MS = 5000;
+var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var OWN_REFUSED = "Settings Sync could not sign in to OpenChamber on this machine.";
+var createOwnAuth = (options) => {
+  const doFetch = options.fetch ?? fetch;
+  const modes = new Map;
+  const cookies = new Map;
+  const readOwn = async () => {
+    try {
+      const file = path3.join(options.instanceDir, SETTINGS_FILE);
+      const stat = await fs3.stat(file);
+      if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES3)
+        return {};
+      const root = JSON.parse(await fs3.readFile(file, "utf8"));
+      if (!isRecord6(root))
+        return {};
+      const port = root.desktopLocalPort;
+      const password = typeof root.desktopUiPassword === "string" ? root.desktopUiPassword.trim() : "";
+      return {
+        ...typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536 ? { origin: `http://127.0.0.1:${port}` } : {},
+        ...password ? { password } : {}
+      };
+    } catch {
+      return {};
+    }
+  };
+  const login = async (origin, signal) => {
+    const { password } = await readOwn();
+    if (!password)
+      return;
+    try {
+      const timeout = AbortSignal.timeout(LOGIN_MS);
+      const response = await doFetch(`${origin}/auth/session`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify({ password }),
+        redirect: "manual",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+      await response.body?.cancel().catch(() => {});
+      if (!response.ok)
+        return;
+      const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).filter((value) => /^oc_ui_session(?:_[^=]+)?=/.test(value)).join("; ");
+      return cookie || undefined;
+    } catch {
+      return;
+    }
+  };
+  const ownFetch = async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const headers = new Headers(init.headers);
+    const auth = headers.get("authorization") ?? "";
+    const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+    const { origin } = await readOwn();
+    if (input instanceof Request || origin !== url.origin)
+      return doFetch(input, init);
+    const send = async (mode) => {
+      const next = new Headers(headers);
+      next.delete("authorization");
+      if (mode === "bearer") {
+        if (!bearer)
+          return;
+        next.set("authorization", `Bearer ${bearer}`);
+      }
+      if (mode === "cookie") {
+        const cached = cookies.get(url.origin);
+        if (cached) {
+          next.set("cookie", cached);
+          const response = await doFetch(url, { ...init, headers: next });
+          if (response.status !== 401)
+            return response;
+          await response.body?.cancel().catch(() => {});
+          cookies.delete(url.origin);
+        }
+        const cookie = await login(url.origin, init.signal);
+        if (!cookie)
+          return;
+        cookies.set(url.origin, cookie);
+        next.set("cookie", cookie);
+      }
+      return doFetch(url, { ...init, headers: next });
+    };
+    const known = modes.get(url.origin);
+    const order = [...new Set([...known ? [known] : [], "bearer", "open", "cookie"])];
+    let last;
+    for (const mode of order) {
+      const response = await send(mode);
+      if (!response)
+        continue;
+      if (response.status !== 401) {
+        modes.set(url.origin, mode);
+        return response;
+      }
+      if (last)
+        await last.body?.cancel().catch(() => {});
+      last = response;
+    }
+    modes.delete(url.origin);
+    return last ?? doFetch(url, { ...init, headers });
+  };
+  return { fetch: ownFetch };
+};
+
 // src/service/peer.ts
 import { createHash as createHash5, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { promises as fs4 } from "node:fs";
-import path4 from "node:path";
+import { promises as fs5 } from "node:fs";
+import path5 from "node:path";
 
 // src/service/prefs-file.ts
-import fs3 from "node:fs/promises";
+import fs4 from "node:fs/promises";
 import os from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 import { createHash as createHash4, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 var LOCK_WAIT_MS = 1e4;
@@ -2559,13 +2666,13 @@ var withReclaimGuard = async (lockPath, deadline, operation) => {
   let backoff = 2;
   while (!handle) {
     try {
-      handle = await fs3.open(guard, "wx", 384);
+      handle = await fs4.open(guard, "wx", 384);
     } catch (error) {
       if (errorCode(error) !== "EEXIST")
         return false;
       try {
-        const stats = await fs3.lstat(guard);
-        if (Date.now() - stats.mtimeMs > GUARD_STALE_MS && await fs3.unlink(guard).then(() => true, () => false))
+        const stats = await fs4.lstat(guard);
+        if (Date.now() - stats.mtimeMs > GUARD_STALE_MS && await fs4.unlink(guard).then(() => true, () => false))
           continue;
       } catch (statError) {
         if (errorCode(statError) === "ENOENT")
@@ -2582,13 +2689,13 @@ var withReclaimGuard = async (lockPath, deadline, operation) => {
     return await operation();
   } finally {
     await handle.close().catch(() => {});
-    await fs3.unlink(guard).catch(() => {});
+    await fs4.unlink(guard).catch(() => {});
   }
 };
 var reclaimAbandoned = async (lockPath) => {
   let handle;
   try {
-    handle = await fs3.open(lockPath, "r");
+    handle = await fs4.open(lockPath, "r");
   } catch {
     return false;
   }
@@ -2599,10 +2706,10 @@ var reclaimAbandoned = async (lockPath) => {
     const content = await handle.readFile("utf8");
     if (!isAbandoned(content, Number(stats.mtimeMs)))
       return false;
-    const current = await fs3.lstat(lockPath, { bigint: true });
+    const current = await fs4.lstat(lockPath, { bigint: true });
     if (!sameFile(current, stats))
       return false;
-    await fs3.unlink(lockPath);
+    await fs4.unlink(lockPath);
     return true;
   } catch {
     return false;
@@ -2612,11 +2719,11 @@ var reclaimAbandoned = async (lockPath) => {
 };
 var unlinkOwned = async (lockPath, owned) => {
   for (let attempt = 1;; attempt += 1) {
-    const current = await fs3.lstat(lockPath, { bigint: true });
+    const current = await fs4.lstat(lockPath, { bigint: true });
     if (!sameFile(owned, current))
       throw new LockError("LOCK_FAILED", "lock replaced by another owner");
     try {
-      await fs3.unlink(lockPath);
+      await fs4.unlink(lockPath);
       return;
     } catch (error) {
       if (!TRANSIENT_CODES.has(errorCode(error) ?? "") || attempt === RETRY_ATTEMPTS)
@@ -2631,19 +2738,19 @@ var release = async (lockPath, handle) => {
     await unlinkOwned(lockPath, owned);
   } catch (error) {
     await handle.truncate(0).then(() => handle.write(RELEASED_RECORD, 0, "utf8")).catch(() => {});
-    throw new LockError("LOCK_FAILED", `release of ${path3.basename(lockPath)} failed`, { cause: error });
+    throw new LockError("LOCK_FAILED", `release of ${path4.basename(lockPath)} failed`, { cause: error });
   } finally {
     await handle.close().catch(() => {});
   }
 };
 var withSettingsLock = async (dataDir, fn, waitMs = LOCK_WAIT_MS) => {
-  const lockPath = path3.join(dataDir, LOCK_FILE);
+  const lockPath = path4.join(dataDir, LOCK_FILE);
   const deadline = performance.now() + waitMs;
   let handle;
   let reclaimed = false;
   while (!handle) {
     try {
-      handle = await fs3.open(lockPath, "wx", 384);
+      handle = await fs4.open(lockPath, "wx", 384);
     } catch (error) {
       if (errorCode(error) !== "EEXIST")
         throw new LockError("LOCK_FAILED", `cannot create ${LOCK_FILE}`, { cause: error });
@@ -2682,10 +2789,10 @@ var fieldProblem = (key, entry) => {
 };
 var readPreferences = async (dataDir) => (await loadPreferences(dataDir)).doc;
 var loadPreferences = async (dataDir) => {
-  const file = path3.join(dataDir, PREFERENCES_FILE);
+  const file = path4.join(dataDir, PREFERENCES_FILE);
   let text;
   try {
-    text = await fs3.readFile(file, "utf8");
+    text = await fs4.readFile(file, "utf8");
   } catch (error) {
     if (errorCode(error) === "ENOENT")
       throw new PrefsMissing(`${PREFERENCES_FILE} does not exist`, { cause: error });
@@ -2722,7 +2829,7 @@ var assign = (doc, key, slot, value, now) => {
 };
 var unchanged = async (file, original) => {
   try {
-    return await fs3.readFile(file, "utf8") === original;
+    return await fs4.readFile(file, "utf8") === original;
   } catch {
     return false;
   }
@@ -2732,11 +2839,11 @@ var replaceFile = async (tmp, target, original) => {
   let lastError;
   for (let attempt = 1;attempt <= attempts; attempt += 1) {
     if (!await unchanged(target, original)) {
-      await fs3.rm(tmp, { force: true }).catch(() => {});
+      await fs4.rm(tmp, { force: true }).catch(() => {});
       throw new PrefsChanged(`${PREFERENCES_FILE} changed while it was being written`);
     }
     try {
-      await fs3.rename(tmp, target);
+      await fs4.rename(tmp, target);
       return;
     } catch (error) {
       lastError = error;
@@ -2745,13 +2852,13 @@ var replaceFile = async (tmp, target, original) => {
       await delay(25 * attempt);
     }
   }
-  await fs3.rm(tmp, { force: true }).catch(() => {});
+  await fs4.rm(tmp, { force: true }).catch(() => {});
   throw lastError;
 };
 var writeDoc = async (dataDir, doc, original) => {
-  const file = path3.join(dataDir, PREFERENCES_FILE);
+  const file = path4.join(dataDir, PREFERENCES_FILE);
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  await fs3.writeFile(tmp, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 384 });
+  await fs4.writeFile(tmp, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 384 });
   await replaceFile(tmp, file, original);
 };
 var unitKeys = (unit) => keysOf(unit).filter((key) => Object.hasOwn(CATALOG, key));
@@ -2854,7 +2961,7 @@ var HEX16 = /^[0-9a-f]{16}$/;
 var HEX64 = /^[0-9a-f]{64}$/;
 var INVALID = { ok: false, code: "invalid", text: "The request is malformed." };
 var NOT_READY = { ok: false, code: "notReady", text: "The settings file on that machine cannot be read by Settings Sync." };
-var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var keyHash = (key) => createHash5("sha256").update(key).digest("hex");
 var sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 var newClaimKey = () => randomBytes2(32).toString("hex");
@@ -2870,16 +2977,16 @@ var accessOf = (body) => {
 var createPeer = (options) => {
   const write = options.write ?? writeRows;
   const now = options.now ?? Date.now;
-  const claimFile = path4.join(options.dataDir, CLAIM_FILE);
-  const receivedFile = path4.join(options.dataDir, RECEIVED_FILE);
+  const claimFile = path5.join(options.dataDir, CLAIM_FILE);
+  const receivedFile = path5.join(options.dataDir, RECEIVED_FILE);
   let receivedQueue = Promise.resolve();
   const readReceived = async () => {
     try {
-      const raw = JSON.parse(await fs4.readFile(receivedFile, "utf8"));
+      const raw = JSON.parse(await fs5.readFile(receivedFile, "utf8"));
       if (!Array.isArray(raw))
         return [];
       return raw.flatMap((entry) => {
-        if (!isRecord6(entry) || typeof entry.at !== "number" || !Number.isSafeInteger(entry.at) || typeof entry.rowId !== "string" || !SLOT_BY_ID.has(entry.rowId))
+        if (!isRecord7(entry) || typeof entry.at !== "number" || !Number.isSafeInteger(entry.at) || typeof entry.rowId !== "string" || !SLOT_BY_ID.has(entry.rowId))
           return [];
         return [{ at: entry.at, rowId: entry.rowId, from: machineText(entry.from, false) ?? "another machine" }];
       }).slice(-RECEIVED_KEPT);
@@ -2888,13 +2995,13 @@ var createPeer = (options) => {
     }
   };
   const writeJson = async (file, value) => {
-    await fs4.mkdir(options.dataDir, { recursive: true });
+    await fs5.mkdir(options.dataDir, { recursive: true });
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes2(4).toString("hex")}`;
     try {
-      await fs4.writeFile(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
-      await fs4.rename(tmp, file);
+      await fs5.writeFile(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
+      await fs5.rename(tmp, file);
     } catch (error) {
-      await fs4.rm(tmp, { force: true }).catch(() => {});
+      await fs5.rm(tmp, { force: true }).catch(() => {});
       throw error;
     }
   };
@@ -2909,8 +3016,8 @@ var createPeer = (options) => {
   };
   const readClaim = async () => {
     try {
-      const raw = JSON.parse(await fs4.readFile(claimFile, "utf8"));
-      if (!isRecord6(raw) || typeof raw.controlId !== "string" || !HEX16.test(raw.controlId) || typeof raw.keyHash !== "string" || !HEX64.test(raw.keyHash))
+      const raw = JSON.parse(await fs5.readFile(claimFile, "utf8"));
+      if (!isRecord7(raw) || typeof raw.controlId !== "string" || !HEX16.test(raw.controlId) || typeof raw.keyHash !== "string" || !HEX64.test(raw.keyHash))
         return;
       const name = machineText(raw.controlName, false) ?? "another machine";
       return { controlId: raw.controlId, controlName: name, keyHash: raw.keyHash };
@@ -2920,13 +3027,13 @@ var createPeer = (options) => {
   };
   const saveClaim = async (record) => {
     if (record === undefined) {
-      await fs4.rm(claimFile, { force: true });
+      await fs5.rm(claimFile, { force: true });
       return;
     }
     await writeJson(claimFile, record);
   };
   const authorizedClaim = async (body) => {
-    if (!isRecord6(body) || typeof body.key !== "string" || !HEX64.test(body.key))
+    if (!isRecord7(body) || typeof body.key !== "string" || !HEX64.test(body.key))
       return;
     const claim = await readClaim();
     return claim !== undefined && sameHash(claim.keyHash, keyHash(body.key)) ? claim : undefined;
@@ -2961,9 +3068,9 @@ var createPeer = (options) => {
     const seen = new Set;
     const parsed = [];
     for (const item of items) {
-      if (!isRecord6(item) || typeof item.rowId !== "string" || !SLOT_BY_ID.has(item.rowId) || seen.has(item.rowId))
+      if (!isRecord7(item) || typeof item.rowId !== "string" || !SLOT_BY_ID.has(item.rowId) || seen.has(item.rowId))
         return;
-      if (!isRecord6(item.value) || typeof item.expectHash !== "string" || !HEX64.test(item.expectHash))
+      if (!isRecord7(item.value) || typeof item.expectHash !== "string" || !HEX64.test(item.expectHash))
         return;
       seen.add(item.rowId);
       parsed.push({ rowId: item.rowId, value: item.value, expectHash: item.expectHash });
@@ -3050,7 +3157,7 @@ var createPeer = (options) => {
       return { version: options.version, instance: options.instanceId(), ...owner ? { managedBy: owner } : {}, ...manages ? { manages: true } : {} };
     },
     async claim(body) {
-      if (!isRecord6(body) || typeof body.controlId !== "string" || !HEX16.test(body.controlId) || typeof body.key !== "string" || !HEX64.test(body.key))
+      if (!isRecord7(body) || typeof body.controlId !== "string" || !HEX16.test(body.controlId) || typeof body.key !== "string" || !HEX64.test(body.key))
         return INVALID;
       if (body.currentKey !== undefined && (typeof body.currentKey !== "string" || !HEX64.test(body.currentKey)))
         return INVALID;
@@ -3071,7 +3178,7 @@ var createPeer = (options) => {
     },
     async write(body) {
       const claim = await authorizedClaim(body);
-      if (!claim || !isRecord6(body))
+      if (!claim || !isRecord7(body))
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
       const items = parseItems(body.items);
       if (items === undefined)
@@ -3083,7 +3190,7 @@ var createPeer = (options) => {
       return answer;
     },
     async tab(body) {
-      if (!await authorized(body) || !isRecord6(body))
+      if (!await authorized(body) || !isRecord7(body))
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
       const inventory = options.inventory;
       if (!inventory || typeof body.tab !== "string" || !PEER_TABS.includes(body.tab))
@@ -3096,14 +3203,14 @@ var createPeer = (options) => {
       return body.tab === "extensions" ? inventory.extensions(access) : inventory.accounts(access);
     },
     async file(body) {
-      if (!await authorized(body) || !isRecord6(body))
+      if (!await authorized(body) || !isRecord7(body))
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
       if (!options.inventory || typeof body.file !== "string" || !TOOLS.includes(body.file))
         return INVALID;
       return options.inventory.file(body.file);
     },
     async pack(body) {
-      if (!await authorized(body) || !isRecord6(body))
+      if (!await authorized(body) || !isRecord7(body))
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
       const access = accessOf(body);
       if (!options.inventory || !access || typeof body.id !== "string" || !/^[\w.@-]{1,120}$/.test(body.id))
@@ -3133,7 +3240,7 @@ var MAX_BRIDGE_CHARS = 8 * 1024 * 1024;
 var BRIDGE_PATH = "/api/guests/openchamber-sync/service/request";
 var BRIDGE_BODY_MAX = 36000;
 var OTHER_MACHINE = "This address now answers as a different machine. Remove it and add it again.";
-var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var base = (target) => target.url.replace(/\/+$/, "");
 var signalOf = (ms, signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 var NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "EADDRNOTAVAIL"]);
@@ -3174,15 +3281,15 @@ var readIdentity = async (doFetch, target, signal, timeoutMs = HEALTH_TIMEOUT_MS
     return failed;
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  if (!isRecord7(body))
+  if (!isRecord8(body))
     return failed;
   const serverId = typeof body.serverId === "string" && body.serverId.trim() ? body.serverId.trim() : undefined;
   const runtime = typeof body.runtime === "string" && body.runtime.length <= 40 ? body.runtime : undefined;
   return { ok: true, ...serverId === undefined ? {} : { serverId }, ...runtime === undefined ? {} : { runtime } };
 };
 var bridgeProblem = (status, body) => {
-  const code = isRecord7(body) && typeof body.error === "string" ? body.error : "";
-  const message = isRecord7(body) && typeof body.message === "string" ? body.message : "";
+  const code = isRecord8(body) && typeof body.error === "string" ? body.error : "";
+  const message = isRecord8(body) && typeof body.message === "string" ? body.message : "";
   if (status === 401 || status === 403)
     return "unauthorized";
   if (status === 404 && code === "not-found")
@@ -3218,12 +3325,12 @@ var callBridge = async (doFetch, target, request, signal, timeoutMs = BRIDGE_TIM
   if (!response.ok) {
     const problem = bridgeProblem(response.status, wrapped);
     if (problem === "unreachable")
-      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord7(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
+      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord8(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
     if (problem === "unauthorized")
       return refused(target);
     return { ok: false, code: problem, error: PROBLEM_TEXT[problem](target.name) };
   }
-  if (!isRecord7(wrapped) || typeof wrapped.status !== "number")
+  if (!isRecord8(wrapped) || typeof wrapped.status !== "number")
     return { ok: false, code: "unavailable", error: PROBLEM_TEXT.unavailable(target.name) };
   let body;
   try {
@@ -3253,10 +3360,10 @@ var installPackage = async (doFetch, target, options) => {
     if (listed.status === 401 || listed.status === 403)
       return denied;
     const catalog = listed.ok ? await readJson(listed, MAX_BRIDGE_CHARS) : undefined;
-    if (!isRecord7(catalog) || !Array.isArray(catalog.guests))
+    if (!isRecord8(catalog) || !Array.isArray(catalog.guests))
       return { ok: false, code: "installFailed", error: `${target.name} did not list its extensions.` };
-    const present = catalog.guests.find((entry) => isRecord7(entry) && entry.id === EXTENSION_ID);
-    if (present !== undefined && !(isRecord7(present) && present.name === EXTENSION_NAME && isRecord7(present.service))) {
+    const present = catalog.guests.find((entry) => isRecord8(entry) && entry.id === EXTENSION_ID);
+    if (present !== undefined && !(isRecord8(present) && present.name === EXTENSION_NAME && isRecord8(present.service))) {
       return { ok: false, code: "otherExtension", error: `${target.name} has a different extension using Settings Sync's id. Remove it there first.` };
     }
     return { replace: present !== undefined };
@@ -3274,7 +3381,7 @@ var installPackage = async (doFetch, target, options) => {
     });
     if (cloned instanceof Response) {
       const answer = await readJson(cloned, MAX_HEALTH_CHARS);
-      const code = isRecord7(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
+      const code = isRecord8(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
       if (cloned.status === 401 || cloned.status === 403)
         return denied;
       if (cloned.ok)
@@ -3314,7 +3421,7 @@ var installPackage = async (doFetch, target, options) => {
     if (uploaded.status === 401 || uploaded.status === 403)
       return denied;
     if (!uploaded.ok)
-      return { ok: false, code: "uploadRefused", error: isRecord7(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
+      return { ok: false, code: "uploadRefused", error: isRecord8(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
     source = "zip";
   }
   const granted = await send("/api/guests/openchamber-sync/capabilities", {
@@ -3377,10 +3484,10 @@ var readDeviceLabel = async (doFetch, target, signal) => {
     return { ok: false };
   }
   const body = await readJson(response, MAX_HEALTH_CHARS);
-  const clients = isRecord7(body) && Array.isArray(body.clients) ? body.clients : undefined;
+  const clients = isRecord8(body) && Array.isArray(body.clients) ? body.clients : undefined;
   if (clients === undefined)
     return { ok: false };
-  const only = clients.length === 1 && isRecord7(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
+  const only = clients.length === 1 && isRecord8(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
   const label = only ? machineText(only, false) : undefined;
   return label === undefined ? { ok: true } : { ok: true, label };
 };
@@ -3392,7 +3499,7 @@ var INSTALL_MS = 1e5;
 var DIFF_LINES = 4000;
 var DIFF_CELLS = 4000000;
 var MODEL_LIST = 200;
-var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord9 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var messageOf3 = (error) => error instanceof Error ? error.message : String(error);
 var SECTION_LABELS = {
   codeHosts: "Code hosts and accounts",
@@ -3425,7 +3532,7 @@ var compareVersions = (a, b) => {
   }
   return 0;
 };
-var isSummaryRow = (value) => isRecord8(value) && typeof value.key === "string" && typeof value.label === "string" && typeof value.text === "string" && typeof value.value === "string";
+var isSummaryRow = (value) => isRecord9(value) && typeof value.key === "string" && typeof value.label === "string" && typeof value.text === "string" && typeof value.value === "string";
 var compareRows = (data, order, parentId, withModels = false) => {
   const parentRows = parentId === undefined || data[parentId] === undefined ? undefined : new Map(data[parentId].map((entry) => [entry.key, entry]));
   const byMachine = new Map;
@@ -3521,14 +3628,14 @@ var lineDiff = (left, right) => {
   ];
   return { lines: lines.slice(0, DIFF_LINES), truncated: lines.length > DIFF_LINES };
 };
-var validExtensions = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.extensions) ? body.extensions.filter((entry) => isRecord8(entry) && typeof entry.id === "string" && typeof entry.name === "string" && ["git", "zip", "folder"].includes(String(entry.source)) && Array.isArray(entry.requested) && Array.isArray(entry.granted)) : undefined;
-var validSections = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.sections) ? body.sections.flatMap((section) => isRecord8(section) && ACCOUNT_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : []) : undefined;
-var validTools = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.tools) ? body.tools.flatMap((tool) => isRecord8(tool) && TOOL_ORDER.includes(tool.id) && Array.isArray(tool.sections) ? [{
+var validExtensions = (body) => isRecord9(body) && body.ok === true && Array.isArray(body.extensions) ? body.extensions.filter((entry) => isRecord9(entry) && typeof entry.id === "string" && typeof entry.name === "string" && ["git", "zip", "folder"].includes(String(entry.source)) && Array.isArray(entry.requested) && Array.isArray(entry.granted)) : undefined;
+var validSections = (body) => isRecord9(body) && body.ok === true && Array.isArray(body.sections) ? body.sections.flatMap((section) => isRecord9(section) && ACCOUNT_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : []) : undefined;
+var validTools = (body) => isRecord9(body) && body.ok === true && Array.isArray(body.tools) ? body.tools.flatMap((tool) => isRecord9(tool) && TOOL_ORDER.includes(tool.id) && Array.isArray(tool.sections) ? [{
   id: tool.id,
   installed: tool.installed === true,
-  sections: tool.sections.flatMap((section) => isRecord8(section) && TOOL_SECTION_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : [])
+  sections: tool.sections.flatMap((section) => isRecord9(section) && TOOL_SECTION_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : [])
 }] : []) : undefined;
-var validFile = (body) => isRecord8(body) && body.ok === true && (typeof body.text === "string" || body.text === null) ? { ok: true, text: body.text, tooLarge: body.tooLarge === true } : undefined;
+var validFile = (body) => isRecord9(body) && body.ok === true && (typeof body.text === "string" || body.text === null) ? { ok: true, text: body.text, tooLarge: body.tooLarge === true } : undefined;
 var approvedOf = (info) => info.requested.every((capability) => info.granted.includes(capability));
 var createTabs = (deps) => {
   const waitMs = deps.waitMs ?? TAB_WAIT_MS;
@@ -3558,7 +3665,7 @@ var createTabs = (deps) => {
       return { sections };
     if (tools)
       return { tools };
-    return isRecord8(answer.body) && typeof answer.body.text === "string" ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
+    return isRecord9(answer.body) && typeof answer.body.text === "string" ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
   };
   const load = (tab, machine) => {
     const key = `${tab}|${machine.id}`;
@@ -3782,11 +3889,12 @@ var createTabs = (deps) => {
     if (!answer.ok)
       return { ok: false, code: "unavailable", text: answer.text };
     const body = answer.body;
-    if (isRecord8(body) && body.ok === true && typeof body.zip === "string")
+    if (isRecord9(body) && body.ok === true && typeof body.zip === "string")
       return { ok: true, zip: body.zip, bytes: Number(body.bytes) || 0 };
-    return { ok: false, code: isRecord8(body) && typeof body.code === "string" ? body.code : "failed", text: isRecord8(body) && typeof body.text === "string" ? body.text : `Settings Sync on ${from.name} could not pack the extension.` };
+    return { ok: false, code: isRecord9(body) && typeof body.code === "string" ? body.code : "failed", text: isRecord9(body) && typeof body.text === "string" ? body.text : `Settings Sync on ${from.name} could not pack the extension.` };
   };
   const refuse = (code, text) => ({ ok: false, code, text });
+  const refusedBy = (machine) => machine.local ? OWN_REFUSED : `${machine.name} refused the saved connection. Connect it again in Settings → Remote Instances.`;
   const copyInner = async (extensionId, fromId, toId) => {
     const machines = deps.machines();
     const from = machines.find((machine) => machine.id === fromId);
@@ -3825,7 +3933,9 @@ var createTabs = (deps) => {
         return refuse(packed.code === "tooLarge" ? "tooLarge" : "installFailed", packed.text);
       installed = await send(target, "/api/guests/upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(Buffer.from(packed.zip, "base64")) });
     }
-    const code = "error" in installed ? "unreachable" : isRecord8(installed.body) && typeof installed.body.error === "string" ? installed.body.error : `HTTP ${installed.status}`;
+    const code = "error" in installed ? "unreachable" : isRecord9(installed.body) && typeof installed.body.error === "string" ? installed.body.error : `HTTP ${installed.status}`;
+    if (installed.status === 401)
+      return refuse("refused", refusedBy(to));
     if (installed.status === 409 || code === "already-installed" || code === "id-taken")
       return refuse("exists", `${source.name} is already on ${to.name}. Settings Sync never replaces an extension, because that erases its saved data there.`);
     if (installed.status < 200 || installed.status >= 300) {
@@ -3883,8 +3993,10 @@ var createTabs = (deps) => {
       return refuse("unavailable", target.error);
     const answer = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/update`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     cache.extensions.delete(to.id);
+    if (answer.status === 401)
+      return refuse("refused", refusedBy(to));
     if (answer.status < 200 || answer.status >= 300) {
-      const code = "error" in answer ? "unreachable" : isRecord8(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `HTTP ${answer.status}`;
+      const code = "error" in answer ? "unreachable" : isRecord9(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `HTTP ${answer.status}`;
       return refuse("updateFailed", `${to.name} did not update ${info.name} (${code.slice(0, 40)}).`);
     }
     await load("extensions", to);
@@ -3901,8 +4013,8 @@ var createTabs = (deps) => {
 
 // src/service/secure-file.ts
 import { execFile } from "node:child_process";
-import { constants, promises as fs5 } from "node:fs";
-import path5 from "node:path";
+import { constants, promises as fs6 } from "node:fs";
+import path6 from "node:path";
 import { promisify } from "node:util";
 var NOT_OWNER_ONLY = "secret storage is not owner-only; refusing to use it";
 var ON_WINDOWS_DRIVE = "secrets folder is on a WSL Windows drive, where file modes are not kept; refusing to store secrets";
@@ -3910,7 +4022,7 @@ var FIXED_REFUSALS = new Set([NOT_OWNER_ONLY, ON_WINDOWS_DRIVE]);
 var SDDL_SCRIPT = "$ErrorActionPreference = 'Stop'; [System.Security.AccessControl.DirectorySecurity]::new($env:OPENCHAMBER_SYNC_FOLDER, 'Owner, Access').GetSecurityDescriptorSddlForm('Owner, Access'); [System.Security.AccessControl.FileSecurity]::new($env:OPENCHAMBER_SYNC_FILE, 'Owner, Access').GetSecurityDescriptorSddlForm('Owner, Access')";
 var execFileAsync = promisify(execFile);
 var runSystemTool = async (system32Exe, args, env) => {
-  const exe = path5.join(process.env.SystemRoot ?? "C:\\Windows", "System32", system32Exe);
+  const exe = path6.join(process.env.SystemRoot ?? "C:\\Windows", "System32", system32Exe);
   const { stdout } = await execFileAsync(exe, args, { windowsHide: true, timeout: 15000, env: env ? { ...process.env, ...env } : undefined });
   return stdout;
 };
@@ -3961,10 +4073,10 @@ var existingRealpath = async (target, realpath) => {
   try {
     return await realpath(target);
   } catch (error) {
-    const parent = path5.dirname(target);
+    const parent = path6.dirname(target);
     if (codeOf(error) !== "ENOENT" || parent === target)
       throw error;
-    return path5.posix.join(await existingRealpath(parent, realpath), path5.basename(target));
+    return path6.posix.join(await existingRealpath(parent, realpath), path6.basename(target));
   }
 };
 var csvFields = (row) => {
@@ -4001,15 +4113,15 @@ var posixOwnerOnly = (stat, mode) => (stat.mode & 511) === mode && (!process.get
 var openSecrets = async (dir, overrides = {}) => {
   const io = {
     platform: process.platform,
-    readMounts: () => fs5.readFile("/proc/mounts", "utf8"),
-    realpath: (target) => fs5.realpath(target),
+    readMounts: () => fs6.readFile("/proc/mounts", "utf8"),
+    realpath: (target) => fs6.realpath(target),
     run: runSystemTool,
-    open: (file, flags, mode) => fs5.open(file, flags, mode),
+    open: (file, flags, mode) => fs6.open(file, flags, mode),
     ...overrides
   };
   const windows = io.platform === "win32";
-  const folder = path5.join(dir, "secrets");
-  const fileOf = (name) => path5.join(folder, `${checkName(name)}.json`);
+  const folder = path6.join(dir, "secrets");
+  const fileOf = (name) => path6.join(folder, `${checkName(name)}.json`);
   let sid;
   let prepared;
   const userSid = () => {
@@ -4029,12 +4141,12 @@ var openSecrets = async (dir, overrides = {}) => {
       throw new Error(ON_WINDOWS_DRIVE);
     }
     if (windows) {
-      await fs5.mkdir(folder, { recursive: true });
+      await fs6.mkdir(folder, { recursive: true });
       await io.run("icacls.exe", [folder, "/inheritance:r", "/grant:r", `*${await userSid()}:(OI)(CI)F`]);
       await io.run("icacls.exe", [folder, "/setowner", `*${await userSid()}`]);
     } else {
-      await fs5.mkdir(folder, { recursive: true, mode: 448 });
-      await fs5.chmod(folder, 448);
+      await fs6.mkdir(folder, { recursive: true, mode: 448 });
+      await fs6.chmod(folder, 448);
     }
   };
   const prepareOnce = () => {
@@ -4045,12 +4157,12 @@ var openSecrets = async (dir, overrides = {}) => {
     return prepared;
   };
   const verify = async (file, handle) => {
-    const folderStat = await fs5.lstat(folder);
+    const folderStat = await fs6.lstat(folder);
     const fileStat = await handle.stat();
     if (!folderStat.isDirectory() || !fileStat.isFile())
       throw new Error(NOT_OWNER_ONLY);
     if (windows) {
-      if ((await fs5.lstat(file)).isSymbolicLink())
+      if ((await fs6.lstat(file)).isSymbolicLink())
         throw new Error(NOT_OWNER_ONLY);
       const owner = await userSid();
       const lines = (await io.run("WindowsPowerShell\\v1.0\\powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SDDL_SCRIPT], { OPENCHAMBER_SYNC_FOLDER: folder, OPENCHAMBER_SYNC_FILE: file })).split(/\r?\n/).filter(Boolean);
@@ -4115,15 +4227,15 @@ var openSecrets = async (dir, overrides = {}) => {
         await handle.sync();
         await handle.close();
         handle = undefined;
-        await fs5.rename(tmp, file);
+        await fs6.rename(tmp, file);
       } catch (error) {
         await handle?.close().catch(() => {});
-        await fs5.rm(tmp, { force: true }).catch(() => {});
+        await fs6.rm(tmp, { force: true }).catch(() => {});
         throw error;
       }
     },
     async delete(name) {
-      await fs5.rm(fileOf(name), { force: true });
+      await fs6.rm(fileOf(name), { force: true });
     }
   };
 };
@@ -4274,7 +4386,7 @@ var INSTALL_WAIT_MS = 45000;
 var BRIDGE_REQUEST_MAX = 78000;
 var SECRETS_REFUSED = "The saved access could not be read safely, so Settings Sync does not use it. Its folder must be readable by this user only.";
 var messageOf4 = (error) => error instanceof Error ? error.message : String(error);
-var isRecord9 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord10 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var LOOPBACK2 = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 var isPlainHttp = (url) => {
   try {
@@ -4693,11 +4805,11 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { kind: "problem", answer };
     const body = answer.body;
-    if (answer.status !== 200 || !isRecord9(body) || typeof body.version !== "string" || typeof body.instance !== "string")
+    if (answer.status !== 200 || !isRecord10(body) || typeof body.version !== "string" || typeof body.instance !== "string")
       return { kind: "outdated" };
     if (body.instance === controlId())
       selfIds.add(target.id);
-    const owner = isRecord9(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
+    const owner = isRecord10(body.managedBy) && typeof body.managedBy.name === "string" && typeof body.managedBy.id === "string" ? { name: body.managedBy.name, id: body.managedBy.id } : undefined;
     return { kind: "hello", hello: { version: body.version, instance: body.instance, ...owner ? { managedBy: owner } : {}, ...body.manages === true ? { manages: true } : {} } };
   };
   const peerRead = async (id) => {
@@ -4736,13 +4848,13 @@ var createControl = (deps) => {
     if (!answer.ok)
       return { reachable: answer.code !== "unreachable", copy: "unknown", copyVersion: version, failure: { ok: false, code: answer.code === "unreachable" ? "unreachable" : "failed", error: answer.error } };
     const body = answer.body;
-    if (isRecord9(body) && body.ok === true && isRecord9(body.rows)) {
+    if (isRecord10(body) && body.ok === true && isRecord10(body.rows)) {
       const rows = body.rows;
       return { rows: Object.fromEntries(ROW_DEFS.map((row) => [row.id, rows[row.id] ?? null])) };
     }
-    if (isRecord9(body) && body.code === "notManaged")
+    if (isRecord10(body) && body.code === "notManaged")
       return { reachable: true, copy: "managedElsewhere", copyVersion: version };
-    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord9(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
+    return { reachable: true, copy: "ready", copyVersion: version, failure: { ok: false, code: "failed", error: isRecord10(body) && typeof body.text === "string" ? `${target.name}: ${body.text}` : `Settings Sync on ${target.name} did not answer.` } };
   };
   const refreshLabel = async (id) => {
     const known = labels.get(id);
@@ -4855,10 +4967,10 @@ var createControl = (deps) => {
     if (current === undefined)
       await deps.secrets.set(claimNameOf(id), { url: target.url, bearer: key });
     const sent = await bridgeTo(target, PEER_PATHS.claim, { controlId: controlId(), controlName: deps.controlName, key, currentKey: key }, "write");
-    if (sent.ok && sent.status === 200 && isRecord9(sent.body) && sent.body.ok === true)
+    if (sent.ok && sent.status === 200 && isRecord10(sent.body) && sent.body.ok === true)
       return { ok: true };
-    const owner = sent.ok && isRecord9(sent.body) && isRecord9(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
-    const refused = sent.ok && sent.status === 200 && isRecord9(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
+    const owner = sent.ok && isRecord10(sent.body) && isRecord10(sent.body.managedBy) && typeof sent.body.managedBy.name === "string" ? sent.body.managedBy.name : undefined;
+    const refused = sent.ok && sent.status === 200 && isRecord10(sent.body) && sent.body.ok === false && (sent.body.code === "managedElsewhere" || sent.body.code === "invalid");
     if (refused && current === undefined)
       await deps.secrets.delete(claimNameOf(id)).catch(() => {});
     return { ok: false, ambiguous: !refused, text: sent.ok ? `Settings Sync on ${target.name} did not accept this machine.` : sent.error, ...owner ? { managedBy: owner } : {} };
@@ -5333,13 +5445,13 @@ var createControl = (deps) => {
     };
     const mapAnswer = (rows, answer) => {
       const body = answer;
-      if (!isRecord9(body) || body.ok !== true || !Array.isArray(body.results)) {
-        const text = isRecord9(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord9(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
+      if (!isRecord10(body) || body.ok !== true || !Array.isArray(body.results)) {
+        const text = isRecord10(body) && body.code === "notManaged" ? `${name} is managed from another machine now.` : isRecord10(body) && typeof body.text === "string" ? `${name}: ${body.text}` : `${name} did not take the change.`;
         fill(rows, { result: "failed", text });
         return;
       }
       for (const row of rows) {
-        const entry = body.results.find((item) => isRecord9(item) && item.rowId === row.rowId);
+        const entry = body.results.find((item) => isRecord10(item) && item.rowId === row.rowId);
         const got = entry?.result;
         const said = typeof entry?.text === "string" && entry.text.length > 0 && entry.text.length <= 300 ? `${name}: ${entry.text}` : undefined;
         results[row.rowId] = got === "applied" ? { result: "written" } : got === "stale" ? { result: "stale" } : { result: "failed", text: said ?? `The value cannot be used on ${name}.` };
@@ -5580,7 +5692,7 @@ var createControl = (deps) => {
     if (!local)
       return;
     const port = Number(new URL(local.url).port);
-    return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
+    return Number.isInteger(port) && port > 0 ? { bearer: local.token, port, own: true } : undefined;
   };
   const tabs = deps.inventory ? createTabs({
     machines: tabMachines,
@@ -5662,8 +5774,8 @@ var createControl = (deps) => {
 };
 
 // src/service/package-zip.ts
-import { promises as fs6 } from "node:fs";
-import path6 from "node:path";
+import { promises as fs7 } from "node:fs";
+import path7 from "node:path";
 var PACKAGE_FILES = ["package.json", "icon.svg", "LICENSE", "README.md", "panel/index.html", "panel/main.js", "service/main.js"];
 var REQUIRED = ["package.json", "service/main.js", "panel/index.html", "panel/main.js"];
 var CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
@@ -5724,14 +5836,14 @@ var storedZip = (files) => {
 var plainEntry = async (file, kind) => {
   let stat;
   try {
-    stat = await fs6.lstat(file);
+    stat = await fs7.lstat(file);
   } catch (error) {
     if (error.code === "ENOENT")
       return false;
     throw error;
   }
   if (stat.isSymbolicLink() || (kind === "file" ? !stat.isFile() : !stat.isDirectory()))
-    throw new Error(`${path6.basename(file)} in the installed package is not a plain ${kind}`);
+    throw new Error(`${path7.basename(file)} in the installed package is not a plain ${kind}`);
   return true;
 };
 var packageZip = async (root) => {
@@ -5740,8 +5852,8 @@ var packageZip = async (root) => {
     const parts = name.split("/");
     let present = true;
     for (let depth = 1;depth < parts.length && present; depth += 1)
-      present = await plainEntry(path6.join(root, ...parts.slice(0, depth)), "folder");
-    const file = path6.join(root, ...parts);
+      present = await plainEntry(path7.join(root, ...parts.slice(0, depth)), "folder");
+    const file = path7.join(root, ...parts);
     if (present)
       present = await plainEntry(file, "file");
     if (!present) {
@@ -5749,16 +5861,16 @@ var packageZip = async (root) => {
         throw new Error(`the installed package has no ${name}`);
       continue;
     }
-    files.push({ name, data: await fs6.readFile(file) });
+    files.push({ name, data: await fs7.readFile(file) });
   }
   return storedZip(files);
 };
 
 // src/service/inventory.ts
 import { createHash as createHash6 } from "node:crypto";
-import { promises as fs7 } from "node:fs";
+import { promises as fs8 } from "node:fs";
 import os2 from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
 
 // node_modules/smol-toml/dist/error.js
 /*!
@@ -6811,7 +6923,7 @@ var HOST_CACHE_MS = 5 * 60000;
 var ROW_MAX = 300;
 var CAPABILITY = /^[a-zA-Z]{1,40}$/;
 var NAME = /^[\w.@:/ +-]{1,120}$/;
-var isRecord10 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord11 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var text5 = (value) => typeof value === "string" ? value.trim() : "";
 var hash = (value) => createHash6("sha256").update(value).digest("hex").slice(0, 32);
 var row = (key, label, shown, value = shown) => ({ key: scrub(key, 160), label: scrub(label, 120), text: shown, value });
@@ -6846,10 +6958,10 @@ var stripJsonc = (source) => {
 var parseJsonc = (source) => JSON.parse(stripJsonc(source.replace(/^\uFEFF/, "")));
 var readText = async (file) => {
   try {
-    const stat = await fs7.stat(file);
+    const stat = await fs8.stat(file);
     if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES)
       return;
-    return await fs7.readFile(file, "utf8");
+    return await fs8.readFile(file, "utf8");
   } catch {
     return;
   }
@@ -6860,19 +6972,19 @@ var readConfig = async (file, kind) => {
     return;
   try {
     const parsed = kind === "toml" ? parse(source) : parseJsonc(source);
-    return isRecord10(parsed) ? parsed : undefined;
+    return isRecord11(parsed) ? parsed : undefined;
   } catch {
     return;
   }
 };
 var exists = async (dir) => {
   try {
-    return (await fs7.stat(dir)).isDirectory();
+    return (await fs8.stat(dir)).isDirectory();
   } catch {
     return false;
   }
 };
-var at = (root, dotted) => dotted.split(".").reduce((value, part) => isRecord10(value) ? value[part] : undefined, root);
+var at = (root, dotted) => dotted.split(".").reduce((value, part) => isRecord11(value) ? value[part] : undefined, root);
 var valueText = (value) => {
   if (typeof value === "boolean")
     return value ? "on" : "off";
@@ -6897,17 +7009,17 @@ var publicGitUrl = (value) => {
   }
 };
 var extensionsOf = (catalog) => {
-  const guests = isRecord10(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
+  const guests = isRecord11(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
   const list = [];
   for (const guest of guests.slice(0, ROW_MAX)) {
-    if (!isRecord10(guest) || !NAME.test(text5(guest.id)) || guest.source === "bundled")
+    if (!isRecord11(guest) || !NAME.test(text5(guest.id)) || guest.source === "bundled")
       continue;
     const source = guest.source === "git" ? "git" : guest.source === "zip" ? "zip" : guest.source === "path" ? "folder" : undefined;
     if (!source)
       continue;
-    const capabilities = isRecord10(guest.capabilities) ? guest.capabilities : {};
+    const capabilities = isRecord11(guest.capabilities) ? guest.capabilities : {};
     const names = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && CAPABILITY.test(entry)) : [];
-    const origin = isRecord10(guest.origin) ? guest.origin : {};
+    const origin = isRecord11(guest.origin) ? guest.origin : {};
     const gitUrl = source === "git" ? publicGitUrl(origin.url) : undefined;
     const ref = source === "git" && typeof origin.ref === "string" && /^[\w./-]{1,120}$/.test(origin.ref) ? origin.ref : undefined;
     const version = versionOf(guest.version);
@@ -6926,9 +7038,9 @@ var extensionsOf = (catalog) => {
   return list;
 };
 var loginOf = (account) => {
-  if (!isRecord10(account))
+  if (!isRecord11(account))
     return;
-  const user = isRecord10(account.user) ? account.user : {};
+  const user = isRecord11(account.user) ? account.user : {};
   const login = text5(user.username) || text5(user.login) || text5(user.name);
   return login ? scrub(login, 60) : undefined;
 };
@@ -6939,16 +7051,16 @@ var hostOf2 = (instance) => {
     return scrub(instance, 80);
   }
 };
-var dataOf = (body) => isRecord10(body) && Array.isArray(body.data) ? body.data : Array.isArray(body) ? body : [];
+var dataOf = (body) => isRecord11(body) && Array.isArray(body.data) ? body.data : Array.isArray(body) ? body : [];
 var providersOf = (providers, models, integrations) => {
   const connected = new Set;
   for (const entry of dataOf(integrations)) {
-    if (isRecord10(entry) && Array.isArray(entry.connections) && entry.connections.length > 0 && typeof entry.id === "string")
+    if (isRecord11(entry) && Array.isArray(entry.connections) && entry.connections.length > 0 && typeof entry.id === "string")
       connected.add(entry.id);
   }
   const modelIds = new Map;
   for (const model of dataOf(models)) {
-    if (!isRecord10(model) || typeof model.providerID !== "string" || model.enabled === false)
+    if (!isRecord11(model) || typeof model.providerID !== "string" || model.enabled === false)
       continue;
     const id = text5(model.modelID) || text5(model.id);
     if (!id)
@@ -6958,7 +7070,7 @@ var providersOf = (providers, models, integrations) => {
     modelIds.set(model.providerID, list);
   }
   return cap(dataOf(providers).flatMap((provider) => {
-    if (!isRecord10(provider) || typeof provider.id !== "string" || !NAME.test(provider.id))
+    if (!isRecord11(provider) || typeof provider.id !== "string" || !NAME.test(provider.id))
       return [];
     const ids = [...new Set(modelIds.get(provider.id) ?? [])].sort();
     const integration = text5(provider.integrationID) || provider.id;
@@ -6968,7 +7080,7 @@ var providersOf = (providers, models, integrations) => {
   }));
 };
 var agentsOf = (agents) => cap(dataOf(agents).flatMap((agent) => {
-  if (!isRecord10(agent))
+  if (!isRecord11(agent))
     return [];
   const name = text5(agent.name) || text5(agent.id);
   if (!name)
@@ -6976,13 +7088,13 @@ var agentsOf = (agents) => cap(dataOf(agents).flatMap((agent) => {
   return [row(name, name, agent.hidden === true ? "hidden" : "shown")];
 }));
 var mcpOf = (servers) => cap(dataOf(servers).flatMap((server) => {
-  if (!isRecord10(server) || typeof server.name !== "string")
+  if (!isRecord11(server) || typeof server.name !== "string")
     return [];
-  const status = isRecord10(server.status) && typeof server.status.status === "string" ? server.status.status : "unknown";
+  const status = isRecord11(server.status) && typeof server.status.status === "string" ? server.status.status : "unknown";
   return [row(server.name, server.name, ["connected", "pending", "disabled", "failed", "needs_auth"].includes(status) ? status : "unknown")];
 }));
 var identitiesOf = (identities) => cap((Array.isArray(identities) ? identities : []).flatMap((identity) => {
-  if (!isRecord10(identity))
+  if (!isRecord11(identity))
     return [];
   const name = text5(identity.name) || text5(identity.userName);
   if (!name)
@@ -6991,14 +7103,14 @@ var identitiesOf = (identities) => cap((Array.isArray(identities) ? identities :
   return [row(name, name, parts.join(" · "))];
 }));
 var pluginSpec = (entry) => {
-  const spec = typeof entry === "string" ? entry : Array.isArray(entry) ? entry[0] : isRecord10(entry) ? entry.package ?? entry.name ?? entry.module : undefined;
+  const spec = typeof entry === "string" ? entry : Array.isArray(entry) ? entry[0] : isRecord11(entry) ? entry.package ?? entry.name ?? entry.module : undefined;
   if (typeof spec !== "string" || !spec.trim())
     return;
   return isLocalPath(spec.trim()) ? `local plugin: ${baseName(spec.trim().replace(/^file:(\/\/)?/, ""))}` : scrub(spec.trim(), 160);
 };
 var marketplaceText = (source) => {
-  const inner = isRecord10(source) && isRecord10(source.source) ? source.source : source;
-  if (!isRecord10(inner))
+  const inner = isRecord11(source) && isRecord11(source.source) ? source.source : source;
+  if (!isRecord11(inner))
     return typeof inner === "string" ? isLocalPath(inner) ? `local: ${baseName(inner)}` : scrub(inner) : "configured";
   if (typeof inner.repo === "string")
     return scrub(inner.repo, 160);
@@ -7016,25 +7128,25 @@ var marketplaceText = (source) => {
     return `local: ${baseName(inner.path)}`;
   return "configured";
 };
-var namesRows = (value) => isRecord10(value) ? cap(Object.keys(value).sort().map((name) => row(name, name, "configured"))) : [];
+var namesRows = (value) => isRecord11(value) ? cap(Object.keys(value).sort().map((name) => row(name, name, "configured"))) : [];
 var toolPaths = (home, env) => {
-  const claude = path7.join(home, ".claude");
-  const codex = env.CODEX_HOME?.trim() || path7.join(home, ".codex");
-  const opencode = path7.join(env.XDG_CONFIG_HOME?.trim() || path7.join(home, ".config"), "opencode");
+  const claude = path8.join(home, ".claude");
+  const codex = env.CODEX_HOME?.trim() || path8.join(home, ".codex");
+  const opencode = path8.join(env.XDG_CONFIG_HOME?.trim() || path8.join(home, ".config"), "opencode");
   return {
-    claude: { dir: claude, instructions: path7.join(claude, "CLAUDE.md") },
-    codex: { dir: codex, instructions: path7.join(codex, "AGENTS.md") },
-    opencode: { dir: opencode, instructions: path7.join(opencode, "AGENTS.md") }
+    claude: { dir: claude, instructions: path8.join(claude, "CLAUDE.md") },
+    codex: { dir: codex, instructions: path8.join(codex, "AGENTS.md") },
+    opencode: { dir: opencode, instructions: path8.join(opencode, "AGENTS.md") }
   };
 };
 var readInstruction = async (file) => {
   try {
-    const stat = await fs7.stat(file);
+    const stat = await fs8.stat(file);
     if (!stat.isFile())
       return { ok: true, text: null, tooLarge: false };
     if (stat.size > MAX_INSTRUCTION_BYTES)
       return { ok: true, text: null, tooLarge: true };
-    return { ok: true, text: maskLines(await fs7.readFile(file, "utf8")), tooLarge: false };
+    return { ok: true, text: maskLines(await fs8.readFile(file, "utf8")), tooLarge: false };
   } catch {
     return { ok: true, text: null, tooLarge: false };
   }
@@ -7060,40 +7172,40 @@ var harnessOf = async (home, env = {}) => {
     let plugins = [];
     let mcp = [];
     if (id === "claude") {
-      main = await readConfig(path7.join(dir, "settings.json"), "json");
-      const enabled = isRecord10(main?.enabledPlugins) ? main.enabledPlugins : {};
-      const markets = isRecord10(main?.extraKnownMarketplaces) ? main.extraKnownMarketplaces : {};
+      main = await readConfig(path8.join(dir, "settings.json"), "json");
+      const enabled = isRecord11(main?.enabledPlugins) ? main.enabledPlugins : {};
+      const markets = isRecord11(main?.extraKnownMarketplaces) ? main.extraKnownMarketplaces : {};
       plugins = [
         ...Object.keys(enabled).sort().map((name) => row(`plugin:${name}`, name, enabled[name] === false ? "off" : "on")),
         ...Object.keys(markets).sort().map((name) => row(`marketplace:${name}`, name, marketplaceText(markets[name])))
       ];
-      const state = await readConfig(path7.join(home, ".claude.json"), "json");
+      const state = await readConfig(path8.join(home, ".claude.json"), "json");
       mcp = namesRows(state?.mcpServers);
     } else if (id === "codex") {
-      main = await readConfig(path7.join(dir, "config.toml"), "toml");
-      const pluginTable = isRecord10(main?.plugins) ? main.plugins : {};
-      const markets = isRecord10(main?.marketplaces) ? main.marketplaces : {};
+      main = await readConfig(path8.join(dir, "config.toml"), "toml");
+      const pluginTable = isRecord11(main?.plugins) ? main.plugins : {};
+      const markets = isRecord11(main?.marketplaces) ? main.marketplaces : {};
       plugins = [
         ...Object.keys(pluginTable).sort().map((name) => {
           const entry = pluginTable[name];
-          return row(`plugin:${name}`, name, isRecord10(entry) && entry.enabled === false ? "off" : "on");
+          return row(`plugin:${name}`, name, isRecord11(entry) && entry.enabled === false ? "off" : "on");
         }),
         ...Object.keys(markets).sort().map((name) => row(`marketplace:${name}`, name, marketplaceText(markets[name])))
       ];
       mcp = namesRows(main?.mcp_servers);
     } else {
       for (const name of ["opencode.jsonc", "opencode.json", "config.json"]) {
-        main = await readConfig(path7.join(dir, name), "json");
+        main = await readConfig(path8.join(dir, name), "json");
         if (main)
           break;
       }
-      cli = await readConfig(path7.join(dir, "cli.json"), "json");
+      cli = await readConfig(path8.join(dir, "cli.json"), "json");
       const list = Array.isArray(main?.plugins) ? main.plugins : Array.isArray(main?.plugin) ? main.plugin : [];
       plugins = list.flatMap((entry) => {
         const spec = pluginSpec(entry);
         return spec ? [row(`plugin:${spec}`, spec, spec.startsWith("local plugin:") ? "local" : "listed")] : [];
       });
-      const servers = isRecord10(main?.mcp) && isRecord10(main.mcp.servers) ? main.mcp.servers : main?.mcp;
+      const servers = isRecord11(main?.mcp) && isRecord11(main.mcp.servers) ? main.mcp.servers : main?.mcp;
       mcp = namesRows(servers);
     }
     const file = await readInstruction(instructions);
@@ -7115,9 +7227,9 @@ var harnessOf = async (home, env = {}) => {
 var walk = async (root) => {
   const found = [];
   const visit = async (dir, prefix) => {
-    const entries = await fs7.readdir(dir, { withFileTypes: true });
+    const entries = await fs8.readdir(dir, { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const file = path7.join(dir, entry.name);
+      const file = path8.join(dir, entry.name);
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink())
         continue;
@@ -7126,7 +7238,7 @@ var walk = async (root) => {
           continue;
         await visit(file, name);
       } else if (entry.isFile()) {
-        const stat = await fs7.lstat(file);
+        const stat = await fs8.lstat(file);
         if (!stat.isFile())
           continue;
         found.push({ name, file, size: stat.size });
@@ -7148,24 +7260,26 @@ var packFolder = async (root) => {
   const total = files.reduce((sum, entry) => sum + entry.size, 0);
   if (total > MAX_PACK_UNCOMPRESSED)
     return { ok: false, code: "tooLarge", text: "This extension is larger than OpenChamber accepts in a package." };
-  const zip = storedZip(await Promise.all(files.map(async (entry) => ({ name: entry.name, data: await fs7.readFile(entry.file) }))));
+  const zip = storedZip(await Promise.all(files.map(async (entry) => ({ name: entry.name, data: await fs8.readFile(entry.file) }))));
   if (zip.length > MAX_PACK_BYTES)
     return { ok: false, code: "tooLarge", text: "This extension is too large to copy through Settings Sync." };
   return { ok: true, zip: zip.toString("base64"), bytes: zip.length };
 };
 var createInventory = (options) => {
   const doFetch = options.fetch ?? fetch;
+  const fetchFor = (access) => access.own ? options.ownFetch ?? doFetch : doFetch;
+  const refusedText = (access) => access.own ? OWN_REFUSED : "OpenChamber on that machine refused the saved connection.";
   const now = options.now ?? Date.now;
   const home = options.home ?? os2.homedir();
   const env = options.env ?? process.env;
   let found;
   const candidates = async () => {
     const ports = new Set;
-    const settings = await readConfig(path7.join(options.instanceDir, "settings.json"), "json");
+    const settings = await readConfig(path8.join(options.instanceDir, "settings.json"), "json");
     if (typeof settings?.desktopLocalPort === "number")
       ports.add(settings.desktopLocalPort);
     try {
-      for (const name of await fs7.readdir(path7.join(options.instanceDir, "run"))) {
+      for (const name of await fs8.readdir(path8.join(options.instanceDir, "run"))) {
         const match = /^openchamber-(\d{2,5})\.json$/.exec(name);
         if (match)
           ports.add(Number(match[1]));
@@ -7181,7 +7295,7 @@ var createInventory = (options) => {
       if (!response.ok)
         return false;
       const body = await response.json();
-      return isRecord10(body) && (serverId === undefined || body.serverId === serverId);
+      return isRecord11(body) && (serverId === undefined || body.serverId === serverId);
     } catch {
       return false;
     }
@@ -7199,10 +7313,12 @@ var createInventory = (options) => {
     found = { at: now(), url: `http://127.0.0.1:${port}`, ...access.serverId === undefined ? {} : { serverId: access.serverId } };
     return found.url;
   };
-  const getJson = async (base, access, route) => {
+  const getJson = async (base, access, route, seen) => {
     try {
-      const response = await doFetch(`${base}${route}`, { headers: { Accept: "application/json", Authorization: `Bearer ${access.bearer}` }, redirect: "manual", signal: AbortSignal.timeout(HOST_MS) });
+      const response = await fetchFor(access)(`${base}${route}`, { headers: { Accept: "application/json", Authorization: `Bearer ${access.bearer}` }, redirect: "manual", signal: AbortSignal.timeout(HOST_MS) });
       if (!response.ok) {
+        if (response.status === 401 && seen)
+          seen.refused = true;
         await response.body?.cancel().catch(() => {});
         return;
       }
@@ -7216,26 +7332,29 @@ var createInventory = (options) => {
     const base = await hostUrl(access);
     if (!base)
       return noHost;
-    const catalog = await getJson(base, access, "/api/guests");
+    const seen = { refused: false };
+    const catalog = await getJson(base, access, "/api/guests", seen);
+    if (seen.refused)
+      return { ok: false, code: "refused", text: refusedText(access) };
     if (catalog === undefined)
       return { ok: false, code: "failed", text: "OpenChamber did not list its extensions." };
     return { ok: true, extensions: extensionsOf(catalog) };
   };
-  const codeHosts = async (base, access) => {
-    const listed = await getJson(base, access, "/api/source-control/instances");
+  const codeHosts = async (base, access, seen) => {
+    const listed = await getJson(base, access, "/api/source-control/instances", seen);
     if (listed === undefined)
       return;
-    const instances = isRecord10(listed) && Array.isArray(listed.instances) ? listed.instances.slice(0, 20) : [];
+    const instances = isRecord11(listed) && Array.isArray(listed.instances) ? listed.instances.slice(0, 20) : [];
     const rows = await Promise.all(instances.map(async (entry) => {
-      if (!isRecord10(entry) || !NAME.test(text5(entry.provider)) || !text5(entry.instance))
+      if (!isRecord11(entry) || !NAME.test(text5(entry.provider)) || !text5(entry.instance))
         return;
       const provider = text5(entry.provider);
       const instance = text5(entry.instance);
       const answer = await getJson(base, access, `/api/source-control/${encodeURIComponent(provider)}/auth/accounts?instance=${encodeURIComponent(instance)}`);
-      const accounts = isRecord10(answer) && Array.isArray(answer.accounts) ? answer.accounts : [];
+      const accounts = isRecord11(answer) && Array.isArray(answer.accounts) ? answer.accounts : [];
       const logins = accounts.flatMap((account) => {
         const login = loginOf(account);
-        return login ? [`${login}${isRecord10(account) && account.current === true ? " (active)" : ""}`] : [];
+        return login ? [`${login}${isRecord11(account) && account.current === true ? " (active)" : ""}`] : [];
       }).sort();
       const host = hostOf2(instance);
       const shown = logins.length === 0 ? "no account" : `${logins.length} ${logins.length === 1 ? "account" : "accounts"}: ${logins.join(", ")}`;
@@ -7243,16 +7362,16 @@ var createInventory = (options) => {
     }));
     return rows.filter((entry) => entry !== undefined);
   };
-  const trackers = async (base, access) => {
-    const listed = await getJson(base, access, "/api/tracker/providers");
+  const trackers = async (base, access, seen) => {
+    const listed = await getJson(base, access, "/api/tracker/providers", seen);
     if (listed === undefined)
       return;
-    const providers = isRecord10(listed) && Array.isArray(listed.providers) ? listed.providers.slice(0, 20) : [];
+    const providers = isRecord11(listed) && Array.isArray(listed.providers) ? listed.providers.slice(0, 20) : [];
     const rows = await Promise.all(providers.map(async (provider) => {
-      if (!isRecord10(provider) || !NAME.test(text5(provider.id)))
+      if (!isRecord11(provider) || !NAME.test(text5(provider.id)))
         return;
       const status = await getJson(base, access, `/api/tracker/${encodeURIComponent(text5(provider.id))}/auth/status`);
-      const shown = status === undefined ? "unknown" : isRecord10(status) && status.connected === true ? "connected" : "not connected";
+      const shown = status === undefined ? "unknown" : isRecord11(status) && status.connected === true ? "connected" : "not connected";
       return row(text5(provider.id), text5(provider.name) || text5(provider.id), shown);
     }));
     return rows.filter((entry) => entry !== undefined);
@@ -7261,15 +7380,16 @@ var createInventory = (options) => {
     const base = await hostUrl(access);
     if (!base)
       return noHost;
+    const seen = { refused: false };
     const [hosts, identities, trackerRows, providers, models, integrations, agents, mcp] = await Promise.all([
-      codeHosts(base, access),
-      getJson(base, access, "/api/git/identities"),
-      trackers(base, access),
-      getJson(base, access, "/api/provider"),
-      getJson(base, access, "/api/model"),
-      getJson(base, access, "/api/integration"),
-      getJson(base, access, "/api/agent"),
-      getJson(base, access, "/api/mcp")
+      codeHosts(base, access, seen),
+      getJson(base, access, "/api/git/identities", seen),
+      trackers(base, access, seen),
+      getJson(base, access, "/api/provider", seen),
+      getJson(base, access, "/api/model", seen),
+      getJson(base, access, "/api/integration", seen),
+      getJson(base, access, "/api/agent", seen),
+      getJson(base, access, "/api/mcp", seen)
     ]);
     const sections = [
       ...hosts === undefined ? [] : [{ id: "codeHosts", rows: hosts }],
@@ -7280,7 +7400,7 @@ var createInventory = (options) => {
       ...mcp === undefined ? [] : [{ id: "mcp", rows: mcpOf(mcp) }]
     ];
     if (sections.length === 0)
-      return { ok: false, code: "failed", text: "OpenChamber on that machine did not answer these lists." };
+      return seen.refused ? { ok: false, code: "refused", text: refusedText(access) } : { ok: false, code: "failed", text: "OpenChamber on that machine did not answer these lists." };
     return { ok: true, sections };
   };
   const harness = async () => ({ ok: true, tools: await harnessOf(home, env) });
@@ -7289,24 +7409,27 @@ var createInventory = (options) => {
     const base = await hostUrl(access);
     if (!base)
       return noHost;
-    const catalog = await getJson(base, access, "/api/guests");
-    const guests = isRecord10(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
-    const guest = guests.find((entry) => isRecord10(entry) && entry.id === id);
-    if (!isRecord10(guest))
+    const seen = { refused: false };
+    const catalog = await getJson(base, access, "/api/guests", seen);
+    if (seen.refused)
+      return { ok: false, code: "refused", text: refusedText(access) };
+    const guests = isRecord11(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
+    const guest = guests.find((entry) => isRecord11(entry) && entry.id === id);
+    if (!isRecord11(guest))
       return { ok: false, code: "notFound", text: "That extension is not installed there." };
     if (guest.source !== "zip" || typeof guest.path !== "string")
       return { ok: false, code: "notZip", text: "Only extensions installed from a ZIP are packed this way." };
-    const copies = path7.join(options.instanceDir, "extensions");
+    const copies = path8.join(options.instanceDir, "extensions");
     let root;
     let allowed;
     try {
-      root = await fs7.realpath(guest.path);
-      allowed = await fs7.realpath(copies);
+      root = await fs8.realpath(guest.path);
+      allowed = await fs8.realpath(copies);
     } catch {
       return { ok: false, code: "notFound", text: "The extension folder could not be read." };
     }
-    const relative = path7.relative(allowed, root);
-    if (!relative || relative.startsWith("..") || path7.isAbsolute(relative))
+    const relative = path8.relative(allowed, root);
+    if (!relative || relative.startsWith("..") || path8.isAbsolute(relative))
       return { ok: false, code: "notZip", text: "The extension is not in OpenChamber's own extension folder." };
     try {
       return await packFolder(root);
@@ -7320,7 +7443,7 @@ var createInventory = (options) => {
     if (!base)
       return { ok: false, text: noHost.text };
     try {
-      const response = await doFetch(`${base}/api/config/settings`, {
+      const response = await fetchFor(access)(`${base}/api/config/settings`, {
         method: "PUT",
         headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${access.bearer}` },
         body: JSON.stringify(changes),
@@ -7328,6 +7451,8 @@ var createInventory = (options) => {
         signal: AbortSignal.timeout(HOST_MS)
       });
       await response.body?.cancel().catch(() => {});
+      if (response.status === 401)
+        return { ok: false, text: refusedText(access) };
       return response.ok ? { ok: true } : { ok: false, text: `OpenChamber on that machine refused the change (HTTP ${response.status}).` };
     } catch {
       return { ok: false, text: "OpenChamber on that machine did not answer." };
@@ -7340,8 +7465,8 @@ var createInventory = (options) => {
 import { timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 
 // src/service/store.ts
-import { promises as fs8 } from "node:fs";
-import path8 from "node:path";
+import { promises as fs9 } from "node:fs";
+import path9 from "node:path";
 var FILE_NAME = "control.json";
 var HISTORY_KEPT = 200;
 var MACHINE_ID = /^[0-9a-f]{16}$/;
@@ -7350,19 +7475,19 @@ var APP_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 var CHANGED_ON = new Set(["parent", "machine", "unknown"]);
 var HISTORY_KINDS = new Set(["applied", "didNotStick", "parent", "follow", "keepDifferent", "machineAdded", "machineRemoved", "machineRenamed"]);
 var emptyData = () => ({ version: 1, machines: [], follow: {}, firstSeen: {}, didNotStick: {}, lastSeenAt: 0, history: [], localOffered: false, separateWindows: false, hiddenKeys: [] });
-var isRecord11 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord12 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var isTime = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-var entries = (value) => isRecord11(value) ? Object.entries(value) : [];
+var entries = (value) => isRecord12(value) ? Object.entries(value) : [];
 var pairOf = (key, ids) => {
   const split = key.indexOf("|");
   return split > 0 && ids.has(key.slice(0, split)) && ROW_BY_ID.has(key.slice(split + 1));
 };
 var sanitize = (raw) => {
-  if (!isRecord11(raw) || raw.version !== 1)
+  if (!isRecord12(raw) || raw.version !== 1)
     throw new Error("unsupported control file");
   const data = emptyData();
   for (const item of Array.isArray(raw.machines) ? raw.machines : []) {
-    if (!isRecord11(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
+    if (!isRecord12(item) || typeof item.id !== "string" || !MACHINE_ID.test(item.id) || data.machines.some((machine) => machine.id === item.id))
       continue;
     const name = machineText(item.name, false);
     if (name === undefined || typeof item.url !== "string" || !isTime(item.addedAt))
@@ -7396,25 +7521,25 @@ var sanitize = (raw) => {
   if (typeof raw.parentId === "string" && ids.has(raw.parentId))
     data.parentId = raw.parentId;
   for (const id of ids) {
-    const saved = isRecord11(raw.follow) ? raw.follow[id] : undefined;
+    const saved = isRecord12(raw.follow) ? raw.follow[id] : undefined;
     const categories = defaultCategories();
     for (const category of CATEGORY_IDS) {
-      const on = isRecord11(saved) && isRecord11(saved.categories) ? saved.categories[category] : undefined;
+      const on = isRecord12(saved) && isRecord12(saved.categories) ? saved.categories[category] : undefined;
       if (typeof on === "boolean")
         categories[category] = on;
     }
-    const kept = isRecord11(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
+    const kept = isRecord12(saved) && Array.isArray(saved.keepDifferent) ? saved.keepDifferent : [];
     data.follow[id] = { categories, keepDifferent: [...new Set(kept.filter((row) => typeof row === "string" && ROW_BY_ID.has(row)))] };
   }
   for (const [key, value] of entries(raw.firstSeen)) {
-    if (!pairOf(key, ids) || !isRecord11(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
+    if (!pairOf(key, ids) || !isRecord12(value) || !isTime(value.since) || typeof value.changedOn !== "string" || !CHANGED_ON.has(value.changedOn))
       continue;
     if (typeof value.parentHash !== "string" || !HASH.test(value.parentHash) || typeof value.machineHash !== "string" || !HASH.test(value.machineHash))
       continue;
     data.firstSeen[key] = { since: value.since, changedOn: value.changedOn, parentHash: value.parentHash, machineHash: value.machineHash };
   }
   for (const [key, value] of entries(raw.didNotStick)) {
-    if (pairOf(key, ids) && isRecord11(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
+    if (pairOf(key, ids) && isRecord12(value) && isTime(value.at) && typeof value.hash === "string" && HASH.test(value.hash))
       data.didNotStick[key] = { at: value.at, hash: value.hash };
   }
   if (isTime(raw.lastSeenAt))
@@ -7425,7 +7550,7 @@ var sanitize = (raw) => {
   if (typeof raw.controlId === "string" && MACHINE_ID.test(raw.controlId))
     data.controlId = raw.controlId;
   for (const item of Array.isArray(raw.history) ? raw.history.slice(-HISTORY_KEPT) : []) {
-    if (!isRecord11(item) || !isTime(item.at) || typeof item.text !== "string")
+    if (!isRecord12(item) || !isTime(item.at) || typeof item.text !== "string")
       continue;
     const entry = { at: item.at, text: item.text.slice(0, 500) };
     if (typeof item.kind === "string" && HISTORY_KINDS.has(item.kind))
@@ -7447,27 +7572,27 @@ var sanitize = (raw) => {
 var writeAtomic = async (file, text) => {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const handle = await fs8.open(tmp, "wx", 384);
+    const handle = await fs9.open(tmp, "wx", 384);
     try {
       await handle.writeFile(text, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await fs8.rename(tmp, file);
+    await fs9.rename(tmp, file);
   } catch (error) {
-    await fs8.rm(tmp, { force: true }).catch(() => {});
+    await fs9.rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
 };
 var openStore = async (dir, now = Date.now) => {
-  await fs8.mkdir(dir, { recursive: true });
-  const file = path8.join(dir, FILE_NAME);
+  await fs9.mkdir(dir, { recursive: true });
+  const file = path9.join(dir, FILE_NAME);
   let data = emptyData();
   let resetNotice;
   let text;
   try {
-    text = await fs8.readFile(file, "utf8");
+    text = await fs9.readFile(file, "utf8");
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
@@ -7477,7 +7602,7 @@ var openStore = async (dir, now = Date.now) => {
       data = sanitize(JSON.parse(text));
     } catch {
       const kept = `${FILE_NAME}.unreadable-${now()}`;
-      await fs8.rename(file, path8.join(dir, kept));
+      await fs9.rename(file, path9.join(dir, kept));
       resetNotice = "The saved machine list and choices could not be read, so Settings Sync started empty. Add the machines again.";
     }
   }
@@ -7746,7 +7871,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.10.2",
+  version: "0.10.3",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",
@@ -7807,9 +7932,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535 || !token || !dataDirSet
   log("OPENCHAMBER_SERVICE_PORT, OPENCHAMBER_SERVICE_TOKEN and OPENCHAMBER_SERVICE_DATA_DIR are required");
   process.exit(1);
 }
-var dataDir = path9.resolve(dataDirSetting);
-var instanceDir = path9.dirname(path9.dirname(dataDir));
-var packageRoot = path9.dirname(path9.dirname(fileURLToPath(import.meta.url)));
+var dataDir = path10.resolve(dataDirSetting);
+var instanceDir = path10.dirname(path10.dirname(dataDir));
+var packageRoot = path10.dirname(path10.dirname(fileURLToPath(import.meta.url)));
 var host = createServiceHost({ env: process.env });
 var newId = () => randomBytes3(8).toString("hex");
 var store = await openStore(dataDir);
@@ -7818,8 +7943,9 @@ if (!store.get().controlId) {
     draft.controlId ??= newId();
   });
 }
-var relays = createRelays({ appVersion: package_default.version, log });
-var inventory = createInventory({ instanceDir, log });
+var ownAuth = createOwnAuth({ instanceDir });
+var relays = createRelays({ appVersion: package_default.version, fetch: ownAuth.fetch, log });
+var inventory = createInventory({ instanceDir, ownFetch: ownAuth.fetch, log });
 var peer = createPeer({ instanceDir, dataDir, version: package_default.version, instanceId: () => store.get().controlId ?? "", managesOthers: () => control.managesOthers(), inventory, log });
 var control = createControl({
   store,

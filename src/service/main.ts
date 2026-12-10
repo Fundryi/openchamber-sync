@@ -10,6 +10,7 @@ import { createControl } from './control.ts';
 import { machineText } from './names.ts';
 import { packageZip } from './package-zip.ts';
 import { createInventory } from './inventory.ts';
+import { createOwnAuth } from './own-auth.ts';
 import { createPeer } from './peer.ts';
 import { createRelays } from './relay/relays.ts';
 import { createHandler } from './routes.ts';
@@ -40,8 +41,9 @@ if (!store.get().controlId) {
     draft.controlId ??= newId();
   });
 }
-const relays = createRelays({ appVersion: manifest.version, log });
-const inventory = createInventory({ instanceDir, log });
+const ownAuth = createOwnAuth({ instanceDir });
+const relays = createRelays({ appVersion: manifest.version, fetch: ownAuth.fetch, log });
+const inventory = createInventory({ instanceDir, ownFetch: ownAuth.fetch, log });
 const peer = createPeer({ instanceDir, dataDir, version: manifest.version, instanceId: () => store.get().controlId ?? '', managesOthers: () => control.managesOthers(), inventory, log });
 
 const control = createControl({

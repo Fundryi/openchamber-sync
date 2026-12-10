@@ -1,6 +1,7 @@
 import { capabilityWords, TOOL_LABELS } from '../shared/coding-tools.ts';
 import type { AccountSectionId, AccountsTab, Compare, CompareCell, CompareRow, DiffLine, ExtensionAction, ExtensionCell, ExtensionInfo, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, HarnessTab, MachineTab, TabAnswer, TabId, ToolId, ToolSectionId } from '../shared/tabs.ts';
 import type { AccountSection, FileAnswer, HostAccess, InventoryReader, PackAnswer, SummaryRow, ToolSummary } from './inventory.ts';
+import { OWN_REFUSED } from './own-auth.ts';
 import { PEER_PATHS } from './peer.ts';
 import { EXTENSION_ID } from './reader.ts';
 import type { Failure, Target } from './reader.ts';
@@ -409,6 +410,7 @@ export const createTabs = (deps: TabsDeps) => {
   };
 
   const refuse = (code: string, text: string): TabAnswer => ({ ok: false, code, text });
+  const refusedBy = (machine: TabMachine): string => (machine.local ? OWN_REFUSED : `${machine.name} refused the saved connection. Connect it again in Settings → Remote Instances.`);
 
   const copyInner = async (extensionId: string, fromId: string, toId: string): Promise<TabAnswer> => {
     const machines = deps.machines();
@@ -437,6 +439,7 @@ export const createTabs = (deps: TabsDeps) => {
       installed = await send(target, '/api/guests/upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from(packed.zip, 'base64')) });
     }
     const code = 'error' in installed ? 'unreachable' : isRecord(installed.body) && typeof installed.body.error === 'string' ? installed.body.error : `HTTP ${installed.status}`;
+    if (installed.status === 401) return refuse('refused', refusedBy(to));
     if (installed.status === 409 || code === 'already-installed' || code === 'id-taken') return refuse('exists', `${source.name} is already on ${to.name}. Settings Sync never replaces an extension, because that erases its saved data there.`);
     if (installed.status < 200 || installed.status >= 300) {
       deps.log(`copying ${extensionId} to ${to.id} failed: ${code}`);
@@ -488,6 +491,7 @@ export const createTabs = (deps: TabsDeps) => {
     if ('ok' in target) return refuse('unavailable', target.error);
     const answer = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/update`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     cache.extensions.delete(to.id);
+    if (answer.status === 401) return refuse('refused', refusedBy(to));
     if (answer.status < 200 || answer.status >= 300) {
       const code = 'error' in answer ? 'unreachable' : isRecord(answer.body) && typeof answer.body.error === 'string' ? answer.body.error : `HTTP ${answer.status}`;
       return refuse('updateFailed', `${to.name} did not update ${info.name} (${code.slice(0, 40)}).`);

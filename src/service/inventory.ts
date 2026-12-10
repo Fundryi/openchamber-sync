@@ -7,9 +7,10 @@ import { INSTRUCTION_FILES, TOOL_SETTINGS } from '../shared/coding-tools.ts';
 import type { AccountSectionId, ExtensionInfo, ToolId, ToolSectionId } from '../shared/tabs.ts';
 import { MAX_INSTRUCTION_BYTES } from '../shared/tabs.ts';
 import { storedZip } from './package-zip.ts';
+import { OWN_REFUSED } from './own-auth.ts';
 import { baseName, isLocalPath, maskLines, scrub } from './scrub.ts';
 
-export interface HostAccess { bearer: string; port?: number; serverId?: string }
+export interface HostAccess { bearer: string; port?: number; serverId?: string; own?: true }
 export interface SummaryRow { key: string; label: string; text: string; value: string; models?: string[] }
 export interface AccountSection { id: AccountSectionId; rows: SummaryRow[] }
 export interface ToolSummary { id: ToolId; installed: boolean; sections: { id: ToolSectionId; rows: SummaryRow[] }[] }
@@ -368,12 +369,15 @@ export interface InventoryOptions {
   home?: string;
   env?: Record<string, string | undefined>;
   fetch?: typeof fetch;
+  ownFetch?: typeof fetch;
   now?: () => number;
   log: (message: string) => void;
 }
 
 export const createInventory = (options: InventoryOptions) => {
   const doFetch = options.fetch ?? fetch;
+  const fetchFor = (access: HostAccess): typeof fetch => (access.own ? options.ownFetch ?? doFetch : doFetch);
+  const refusedText = (access: HostAccess): string => (access.own ? OWN_REFUSED : 'OpenChamber on that machine refused the saved connection.');
   const now = options.now ?? Date.now;
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
@@ -416,10 +420,11 @@ export const createInventory = (options: InventoryOptions) => {
     return found.url;
   };
 
-  const getJson = async (base: string, access: HostAccess, route: string): Promise<unknown> => {
+  const getJson = async (base: string, access: HostAccess, route: string, seen?: { refused: boolean }): Promise<unknown> => {
     try {
-      const response = await doFetch(`${base}${route}`, { headers: { Accept: 'application/json', Authorization: `Bearer ${access.bearer}` }, redirect: 'manual', signal: AbortSignal.timeout(HOST_MS) });
+      const response = await fetchFor(access)(`${base}${route}`, { headers: { Accept: 'application/json', Authorization: `Bearer ${access.bearer}` }, redirect: 'manual', signal: AbortSignal.timeout(HOST_MS) });
       if (!response.ok) {
+        if (response.status === 401 && seen) seen.refused = true;
         await response.body?.cancel().catch(() => {});
         return undefined;
       }
@@ -434,13 +439,15 @@ export const createInventory = (options: InventoryOptions) => {
   const extensions = async (access: HostAccess): Promise<Inventory<{ extensions: ExtensionInfo[] }>> => {
     const base = await hostUrl(access);
     if (!base) return noHost;
-    const catalog = await getJson(base, access, '/api/guests');
+    const seen = { refused: false };
+    const catalog = await getJson(base, access, '/api/guests', seen);
+    if (seen.refused) return { ok: false, code: 'refused', text: refusedText(access) };
     if (catalog === undefined) return { ok: false, code: 'failed', text: 'OpenChamber did not list its extensions.' };
     return { ok: true, extensions: extensionsOf(catalog) };
   };
 
-  const codeHosts = async (base: string, access: HostAccess): Promise<SummaryRow[] | undefined> => {
-    const listed = await getJson(base, access, '/api/source-control/instances');
+  const codeHosts = async (base: string, access: HostAccess, seen: { refused: boolean }): Promise<SummaryRow[] | undefined> => {
+    const listed = await getJson(base, access, '/api/source-control/instances', seen);
     if (listed === undefined) return undefined;
     const instances = isRecord(listed) && Array.isArray(listed.instances) ? listed.instances.slice(0, 20) : [];
     const rows = await Promise.all(instances.map(async (entry): Promise<SummaryRow | undefined> => {
@@ -460,8 +467,8 @@ export const createInventory = (options: InventoryOptions) => {
     return rows.filter((entry): entry is SummaryRow => entry !== undefined);
   };
 
-  const trackers = async (base: string, access: HostAccess): Promise<SummaryRow[] | undefined> => {
-    const listed = await getJson(base, access, '/api/tracker/providers');
+  const trackers = async (base: string, access: HostAccess, seen: { refused: boolean }): Promise<SummaryRow[] | undefined> => {
+    const listed = await getJson(base, access, '/api/tracker/providers', seen);
     if (listed === undefined) return undefined;
     const providers = isRecord(listed) && Array.isArray(listed.providers) ? listed.providers.slice(0, 20) : [];
     const rows = await Promise.all(providers.map(async (provider): Promise<SummaryRow | undefined> => {
@@ -476,15 +483,16 @@ export const createInventory = (options: InventoryOptions) => {
   const accounts = async (access: HostAccess): Promise<Inventory<{ sections: AccountSection[] }>> => {
     const base = await hostUrl(access);
     if (!base) return noHost;
+    const seen = { refused: false };
     const [hosts, identities, trackerRows, providers, models, integrations, agents, mcp] = await Promise.all([
-      codeHosts(base, access),
-      getJson(base, access, '/api/git/identities'),
-      trackers(base, access),
-      getJson(base, access, '/api/provider'),
-      getJson(base, access, '/api/model'),
-      getJson(base, access, '/api/integration'),
-      getJson(base, access, '/api/agent'),
-      getJson(base, access, '/api/mcp'),
+      codeHosts(base, access, seen),
+      getJson(base, access, '/api/git/identities', seen),
+      trackers(base, access, seen),
+      getJson(base, access, '/api/provider', seen),
+      getJson(base, access, '/api/model', seen),
+      getJson(base, access, '/api/integration', seen),
+      getJson(base, access, '/api/agent', seen),
+      getJson(base, access, '/api/mcp', seen),
     ]);
     const sections: AccountSection[] = [
       ...(hosts === undefined ? [] : [{ id: 'codeHosts' as const, rows: hosts }]),
@@ -494,7 +502,7 @@ export const createInventory = (options: InventoryOptions) => {
       ...(agents === undefined ? [] : [{ id: 'agents' as const, rows: agentsOf(agents) }]),
       ...(mcp === undefined ? [] : [{ id: 'mcp' as const, rows: mcpOf(mcp) }]),
     ];
-    if (sections.length === 0) return { ok: false, code: 'failed', text: 'OpenChamber on that machine did not answer these lists.' };
+    if (sections.length === 0) return seen.refused ? { ok: false, code: 'refused', text: refusedText(access) } : { ok: false, code: 'failed', text: 'OpenChamber on that machine did not answer these lists.' };
     return { ok: true, sections };
   };
 
@@ -505,7 +513,9 @@ export const createInventory = (options: InventoryOptions) => {
   const pack = async (access: HostAccess, id: string): Promise<PackAnswer> => {
     const base = await hostUrl(access);
     if (!base) return noHost;
-    const catalog = await getJson(base, access, '/api/guests');
+    const seen = { refused: false };
+    const catalog = await getJson(base, access, '/api/guests', seen);
+    if (seen.refused) return { ok: false, code: 'refused', text: refusedText(access) };
     const guests = isRecord(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
     const guest = guests.find((entry) => isRecord(entry) && entry.id === id);
     if (!isRecord(guest)) return { ok: false, code: 'notFound', text: 'That extension is not installed there.' };
@@ -533,7 +543,7 @@ export const createInventory = (options: InventoryOptions) => {
     const base = await hostUrl(access);
     if (!base) return { ok: false, text: noHost.text };
     try {
-      const response = await doFetch(`${base}/api/config/settings`, {
+      const response = await fetchFor(access)(`${base}/api/config/settings`, {
         method: 'PUT',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${access.bearer}` },
         body: JSON.stringify(changes),
@@ -541,6 +551,7 @@ export const createInventory = (options: InventoryOptions) => {
         signal: AbortSignal.timeout(HOST_MS),
       });
       await response.body?.cancel().catch(() => {});
+      if (response.status === 401) return { ok: false, text: refusedText(access) };
       return response.ok ? { ok: true } : { ok: false, text: `OpenChamber on that machine refused the change (HTTP ${response.status}).` };
     } catch {
       return { ok: false, text: 'OpenChamber on that machine did not answer.' };

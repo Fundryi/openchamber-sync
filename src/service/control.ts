@@ -1317,7 +1317,7 @@ export const createControl = (deps: ControlDeps) => {
     const local = connections.find((entry) => entry.key === LOCAL_KEY);
     if (!local) return undefined;
     const port = Number(new URL(local.url).port);
-    return Number.isInteger(port) && port > 0 ? { bearer: local.token, port } : undefined;
+    return Number.isInteger(port) && port > 0 ? { bearer: local.token, port, own: true } : undefined;
   };
 
   const tabs = deps.inventory ? createTabs({

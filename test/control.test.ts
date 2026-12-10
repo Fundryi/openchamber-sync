@@ -229,6 +229,7 @@ test('app connections come from the desktop settings file; anything unreadable o
     { key: 'lap', name: 'laptop.test', url: 'http://laptop.test:3000', token: 'lap-token' },
   ]);
   assert.deepEqual(parseAppConnections({ desktopHosts: 'changed format' }), []);
+  assert.deepEqual(parseAppConnections({ desktopLocalPort: 47210 }), [{ key: 'local', name: 'This PC', url: 'http://127.0.0.1:47210', token: '' }]);
   assert.deepEqual(parseAppConnections(null), []);
   const dir = await tempDir(t);
   assert.deepEqual(await readAppConnections(dir), []);
