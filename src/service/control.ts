@@ -5,7 +5,7 @@ import type { ApplyItem, ApplyResult, MachineRows, RowWriteResult, WriteItem, Wr
 import { LOCAL_KEY } from './app-connections.ts';
 import type { AppConnection } from './app-connections.ts';
 import type { AvailabilityChecker } from './availability.ts';
-import { CATEGORY_IDS, cellOf, computeDifferences, computerIdOf, defaultCategories, displayDefs, hashOf, isKept, pairKey, ROW_BY_ID, ROW_DEFS, sameValue, slotUnitOf, targetSlots } from './differences.ts';
+import { CATEGORY_IDS, cellOf, computeDifferences, computerIdOf, defaultCategories, displayDefs, hashOf, isKept, pairKey, ROW_BY_ID, ROW_DEFS, sameAsParent, sameValue, slotUnitOf, targetSlots } from './differences.ts';
 import type { Follow, MainWindow, Row, Values } from './differences.ts';
 import { machineText } from './names.ts';
 import { parsePairingLink, redeemPairing, TransportError } from './pairing.ts';
@@ -497,7 +497,7 @@ export const createControl = (deps: ControlDeps) => {
       const needed = defs.flatMap((row) => {
         const parentValue = cellOf(row, parentValues, mainWindowOf(parentId)).value;
         if (parentValue === null) return [];
-        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameValue(row, parentValue, slot.value));
+        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value));
         return differs ? [{ row, parentValue }] : [];
       });
       if (needed.length === 0) continue;
@@ -1173,7 +1173,11 @@ export const createControl = (deps: ControlDeps) => {
 
   const recordApplied = (draft: ControlData, item: Written): void => {
     delete draft.didNotStick[pairKey(item.to, item.rowId)];
-    history(draft, `Copied ${rowLabel(ROW_BY_ID.get(item.rowId)!)} from ${nameOf(item.from)} to ${nameOf(item.to)}.`, { kind: 'applied', rowId: item.rowId, from: item.from, to: item.to });
+    const setting = rowLabel(ROW_BY_ID.get(item.rowId)!);
+    const text = item.mode === 'reset' ? `Reset ${setting} to OpenChamber's default on ${nameOf(item.to)}.`
+      : item.mode === 'force' ? `Copied ${setting} from ${nameOf(item.from)} to ${nameOf(item.to)} anyway (${(item.reason ?? 'it may not be usable there').replace(/[.\s]+$/, '')}).`
+        : `Copied ${setting} from ${nameOf(item.from)} to ${nameOf(item.to)}.`;
+    history(draft, text, { kind: 'applied', rowId: item.rowId, from: item.from, to: item.to });
   };
 
   const readBack = async (item: Written, uncertain: boolean, final: boolean, cancelled: () => boolean): Promise<boolean> => {

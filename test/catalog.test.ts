@@ -4,6 +4,7 @@ import { CATALOG, GROUPS, NEVER_SYNC } from '../src/shared/catalog.ts';
 import { canonical, keysOf, slotOf, unitEquals, unitsOf } from '../src/shared/types.ts';
 import type { CategoryId } from '../src/shared/types.ts';
 import { validateUnit } from '../src/shared/validate.ts';
+import { DEFAULT_SOURCES, DEFAULTS } from '../src/shared/defaults.ts';
 
 const PER_SURFACE = 'fontSize chatFontSize terminalFontSize editorFontSize padding cornerRadius chatWidth wideChatLayoutEnabled streamingAutoFollowEnabled stickyUserHeader promptNavigatorEnabled sidebarViewMode sidebarListSessionGrouping sidebarGrouping sidebarKeepWorkInPlace sidebarKeepPinnedInPlace sidebarShowChatsSection sidebarShowWorkSection sidebarShowPinnedSection sidebarDetailedZoneRows sidebarShowSubagentSessions sidebarHiddenSections useSystemTheme lightThemeId darkThemeId themeId'.split(' ');
 
@@ -189,3 +190,18 @@ test('validateUnit rejects bad units and values', () => {
   rejects('sidebarSections', { sidebarSections: [{ kind: 'other', id: 'x' }] });
   rejects('sidebarSections', { sidebarSections: [{ id: 'chats' }] });
 });
+
+test('every proven default belongs to a synced key, passes that key\'s own check and names its source in the OpenChamber source', () => {
+  assert.ok(Object.keys(DEFAULTS).length >= 100);
+  assert.deepEqual(Object.keys(DEFAULT_SOURCES).sort(), Object.keys(DEFAULTS).sort());
+  for (const [key, value] of Object.entries(DEFAULTS)) {
+    const entry = CATALOG[key];
+    assert.ok(entry, key);
+    assert.ok(validateUnit(entry.perSurface ? `${key}@desktop` : key, { [key]: value }).ok, key);
+    assert.match(DEFAULT_SOURCES[key]!, /^packages\/ui\/src\/[\w/.-]+\.ts:\d+/, key);
+    assert.equal(entry.group, undefined, key);
+  }
+  assert.deepEqual([DEFAULTS.fontSize, DEFAULTS.chatFontSize, DEFAULTS.sidebarKeepWorkInPlace, DEFAULTS.sidebarShowWorkSection], [100, 100, false, true]);
+  for (const unproven of ['enterToSend', 'messageSearchEnabled', 'permissionDefaultMode', 'agentScheduleToolEnabled', 'defaultModel', 'lightThemeId', 'locale', 'sidebarDetailedZoneRows', 'sidebarGrouping']) assert.ok(!Object.hasOwn(DEFAULTS, unproven), unproven);
+});
+

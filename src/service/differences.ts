@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CATALOG } from '../shared/catalog.ts';
+import { DEFAULTS } from '../shared/defaults.ts';
 import { canonical, keysOf, slotOf, unitEquals, unitsOf } from '../shared/types.ts';
 import type { CatalogEntry, CategoryId, Json, UnitId, UnitValue } from '../shared/types.ts';
 
@@ -14,7 +15,8 @@ export type Values = Record<UnitId, UnitValue | null>;
 export interface RowDef { id: UnitId; category: CategoryId; keys: string[]; view: View; reloadOnly: boolean; entries: CatalogEntry[]; slots?: Slots }
 export interface Follow { categories: Record<CategoryId, boolean>; keepDifferent: string[] }
 export interface FirstSeen { since: number; changedOn: ChangedOn; parentHash: string; machineHash: string }
-export interface Difference { machineId: string; state: DiffState; reason?: string; since: number; changedOn: ChangedOn }
+export type Fix = 'reset' | 'force';
+export interface Difference { machineId: string; state: DiffState; reason?: string; fix?: Fix; since: number; changedOn: ChangedOn }
 export interface Row {
   id: string;
   group: string;
@@ -126,17 +128,35 @@ export const sameValue = (row: Pick<RowDef, 'entries'>, a: UnitValue | null, b: 
 export const unresettable = (row: Pick<RowDef, 'keys'>, from: UnitValue | null, to: UnitValue | null): string[] =>
   row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && (from === null || CATALOG[key]!.clearWith === undefined));
 
-const stateOf = (input: DiffInput, machineId: string, row: RowDef, mine: Cell, parentValue: UnitValue | null): { state: DiffState; reason?: string } => {
+export const hasDefault = (key: string): boolean => Object.hasOwn(DEFAULTS, key);
+
+export const withDefaults = (row: Pick<RowDef, 'keys'>, parent: UnitValue | null, target: UnitValue | null): UnitValue | null => {
+  const filled: UnitValue = { ...(parent ?? {}) };
+  for (const key of row.keys) {
+    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || !hasDefault(key)) continue;
+    filled[key] = DEFAULTS[key]!;
+  }
+  return Object.keys(filled).length === 0 ? null : filled;
+};
+
+export const sameAsParent = (row: Pick<RowDef, 'keys' | 'entries'>, parent: UnitValue | null, target: UnitValue | null): boolean =>
+  sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target), target);
+
+const stateOf = (input: DiffInput, machineId: string, row: RowDef, mine: Cell, parentValue: UnitValue | null): { state: DiffState; reason?: string; fix?: Fix } => {
   const key = pairKey(machineId, row.id);
   const follow = input.follow[machineId];
   if (follow && follow.categories[row.category] === false) return { state: 'notFollowed' };
   if (follow && isKept(row, follow.keepDifferent)) return { state: 'keepDifferent' };
   const slots = targetSlots(row, mine);
   if (input.didNotStick[key]?.hash === mine.hash || (row.slots && slots.some((slot) => input.didNotStick[pairKey(machineId, slot.rowId)]?.hash === hashOf(slot.value)))) return { state: 'didNotStick' };
-  const reason = input.blocked[key];
-  if (reason !== undefined) return { state: 'blocked', reason };
   const defaults = [...new Set(slots.flatMap((slot) => unresettable(row, parentValue, slot.value)))];
-  if (defaults.length > 0) return { state: 'blocked', reason: `${defaults.join(', ')} ${defaults.length === 1 ? 'uses' : 'use'} the default on the parent. Version 1 cannot reset a setting to its default.` };
+  const reason = input.blocked[key];
+  if (reason !== undefined) return { state: 'blocked', reason, ...(defaults.length === 0 && parentValue !== null ? { fix: 'force' as const } : {}) };
+  if (defaults.length > 0) {
+    const known = defaults.every(hasDefault);
+    const used = `${defaults.join(', ')} ${defaults.length === 1 ? 'uses' : 'use'} OpenChamber's default on the parent.`;
+    return known ? { state: 'blocked', reason: used, fix: 'reset' } : { state: 'blocked', reason: `${used} Settings Sync does not know that default, so it cannot reset it.` };
+  }
   return { state: 'differs' };
 };
 
@@ -144,7 +164,7 @@ const VIEW_ORDER: readonly View[] = ['computer', 'desktop', 'web', 'mobile'];
 
 const signatureOf = (row: Row): string => JSON.stringify([
   Object.entries(row.values).map(([id, cell]) => [id, cell.hash]).sort(),
-  row.differences.map((difference) => [difference.machineId, difference.state, difference.reason ?? null]).sort(),
+  row.differences.map((difference) => [difference.machineId, difference.state, difference.reason ?? null, difference.fix ?? null]).sort(),
 ]);
 
 export const groupViews = (rows: Row[]): void => {
@@ -198,7 +218,7 @@ export const computeDifferences = (input: DiffInput): DiffOutput => {
       for (const id of online) {
         if (id === input.parentId) continue;
         const mine = values[id]!;
-        if (targetSlots(def, mine).every((slot) => sameValue(def, parent.value, slot.value))) continue;
+        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value))) continue;
         const key = pairKey(id, def.id);
         const known = input.firstSeen[key];
         let seen: FirstSeen;
@@ -213,8 +233,8 @@ export const computeDifferences = (input: DiffInput): DiffOutput => {
           seen = { since: input.now, changedOn, parentHash: parent.hash, machineHash: mine.hash };
         }
         firstSeen[key] = seen;
-        const { state, reason } = stateOf(input, id, def, mine, parent.value);
-        differences.push({ machineId: id, state, ...(reason === undefined ? {} : { reason }), since: seen.since, changedOn: seen.changedOn });
+        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value);
+        differences.push({ machineId: id, state, ...(reason === undefined ? {} : { reason }), ...(fix === undefined ? {} : { fix }), since: seen.since, changedOn: seen.changedOn });
       }
     }
     return { id: def.id, group: def.id, category: def.category, keys: [...def.keys], view: def.view, reloadOnly: def.reloadOnly, values, differences };

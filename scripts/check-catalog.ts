@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { CATALOG, NEVER_SYNC } from '../src/shared/catalog.ts';
+import { DEFAULT_SOURCES, DEFAULTS } from '../src/shared/defaults.ts';
+import { validateUnit } from '../src/shared/validate.ts';
 
 const registryPath = 'node_modules/@openchamber/web/build/server/lib/settings/settings-registry.json';
 const { version } = JSON.parse(readFileSync('node_modules/@openchamber/web/package.json', 'utf8')) as { version: string };
@@ -21,8 +23,14 @@ for (const key of NEVER_SYNC) {
   if (!registry.fields[key]) problems.push(`${key}: in NEVER_SYNC but not in the registry`);
 }
 
+for (const [key, value] of Object.entries(DEFAULTS)) {
+  const entry = CATALOG[key];
+  if (!entry) problems.push(`${key}: has a default but is not in the catalog`);
+  else if (!validateUnit(entry.group ?? (entry.perSurface ? `${key}@desktop` : key), { [key]: value }).ok) problems.push(`${key}: its default does not pass the catalog's own check`);
+  if (!DEFAULT_SOURCES[key]) problems.push(`${key}: has a default without a source`);
+}
 if (problems.length > 0) {
   console.error(`Catalog does not match @openchamber/web ${version}:\n${problems.join('\n')}`);
   process.exit(1);
 }
-console.log(`Catalog matches @openchamber/web ${version}: ${Object.keys(CATALOG).length} synced, ${NEVER_SYNC.length} never.`);
+console.log(`Catalog matches @openchamber/web ${version}: ${Object.keys(CATALOG).length} synced, ${NEVER_SYNC.length} never, ${Object.keys(DEFAULTS).length} with a proven default.`);

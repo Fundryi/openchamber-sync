@@ -1,14 +1,15 @@
 import type { UnitValue } from '../shared/types.ts';
 import { validateUnit } from '../shared/validate.ts';
-import { cellOf, hashOf, ROW_BY_ID, sameValue, slotUnitOf, targetSlots, unresettable } from './differences.ts';
+import { cellOf, hasDefault, hashOf, ROW_BY_ID, sameValue, slotUnitOf, targetSlots, unresettable, withDefaults } from './differences.ts';
 import type { MainWindow, RowDef, Values, View } from './differences.ts';
 import type { Availability } from './availability.ts';
 import type { Signal } from './signal.ts';
 
-export interface ApplyItem { rowId: string; from: string; to: string; fromHash: string; toHash: string }
+export type ApplyMode = 'reset' | 'force';
+export interface ApplyItem { rowId: string; from: string; to: string; fromHash: string; toHash: string; mode?: ApplyMode }
 export type ApplyResultKind = 'applied' | 'stale' | 'blocked' | 'failed' | 'offline';
 export interface ApplyResult { rowId: string; to: string; result: ApplyResultKind; text?: string; signal?: Signal }
-export interface Written { rowId: string; from: string; to: string; expected: UnitValue }
+export interface Written { rowId: string; from: string; to: string; expected: UnitValue; mode?: ApplyMode; reason?: string }
 export interface WriteItem { rowId: string; value: UnitValue; expectHash: string }
 export type RowWriteResult = { result: 'written' } | { result: 'stale' | 'uncertain' | 'offline' | 'failed'; text?: string };
 export type MachineRows = { ok: true; rows: Values } | { ok: false; kind: 'offline' | 'failed'; text: string };
@@ -67,6 +68,7 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
     }
     const candidates: number[] = [];
     const slotsOf = new Map<number, { rowId: string; value: UnitValue | null }[]>();
+    const forcedOf = new Map<number, string>();
     for (const index of indexes) {
       const item = items[index]!;
       const row = ROW_BY_ID.get(item.rowId)!;
@@ -85,35 +87,57 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
       }
       const fromName = deps.nameOf(item.from)!;
       const toName = deps.nameOf(item.to)!;
-      if (fromValue === null) {
-        settle(index, 'blocked', `${fromName} uses the default here. Version 1 cannot reset a setting to its default.`);
-        continue;
-      }
       const unclearable = [...new Set(slots.flatMap((slot) => unresettable(row, fromValue, slot.value)))];
-      if (unclearable.length > 0) {
-        settle(index, 'blocked', `${unclearable.join(', ')} ${unclearable.length === 1 ? 'uses' : 'use'} the default on ${fromName}. Version 1 cannot reset it on ${toName}.`);
+      if (item.mode === 'reset') {
+        if (unclearable.length === 0) {
+          settle(index, 'failed', `${toName} does not differ from ${fromName} by OpenChamber's default here, so there is nothing to reset.`);
+          continue;
+        }
+        const unknown = unclearable.filter((key) => !hasDefault(key));
+        if (unknown.length > 0) {
+          settle(index, 'failed', `Settings Sync does not know OpenChamber's default for ${unknown.join(', ')}, so it cannot reset it on ${toName}.`);
+          continue;
+        }
+      } else if (fromValue === null) {
+        settle(index, 'blocked', `${fromName} uses OpenChamber's default here. Use Reset to default instead.`);
+        continue;
+      } else if (unclearable.length > 0) {
+        settle(index, 'blocked', `${unclearable.join(', ')} ${unclearable.length === 1 ? 'uses' : 'use'} OpenChamber's default on ${fromName}. Use Reset to default for ${toName} instead.`);
         continue;
       }
-      const valid = validateUnit(slotUnitOf(row), fromValue);
-      if (!valid.ok) {
-        settle(index, 'failed', `The value on ${fromName} cannot be copied: ${valid.reason}.`);
+      const used = item.mode === 'reset' ? slots.filter((slot) => unresettable(row, fromValue, slot.value).length > 0) : slots;
+      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: item.mode === 'reset' ? withDefaults(row, fromValue, slot.value) : fromValue }));
+      if (planned.some((slot) => slot.next === null)) {
+        settle(index, 'failed', `Settings Sync cannot reset this setting on ${toName}.`);
         continue;
       }
-      if (slots.every((slot) => sameValue(row, fromValue, slot.value) && hashOf(fromValue) === hashOf(slot.value))) {
+      const invalid = planned.map((slot) => validateUnit(slotUnitOf(row), slot.next!)).find((check) => !check.ok);
+      if (invalid !== undefined && !invalid.ok) {
+        settle(index, 'failed', item.mode === 'reset' ? `OpenChamber's default cannot be written here: ${invalid.reason}.` : `The value on ${fromName} cannot be copied: ${invalid.reason}.`);
+        continue;
+      }
+      if (planned.every((slot) => sameValue(row, slot.next, slot.value) && hashOf(slot.next) === hashOf(slot.value))) {
         settle(index, 'applied');
         continue;
       }
-      const availability = await deps.check(slotUnitOf(row), fromValue, to);
+      const checked = planned.find((slot) => slot.next !== null)!.next!;
+      const availability = await deps.check(slotUnitOf(row), checked, to);
       if (!availability.supported) {
         settle(index, 'failed', 'This setting is not one Settings Sync knows.');
         continue;
       }
-      if (availability.blocked !== undefined) {
+      if (item.mode === 'force') {
+        if (availability.blocked === undefined) {
+          settle(index, 'failed', `Copy anyway is only for a setting ${toName} cannot use. Copy it the normal way.`);
+          continue;
+        }
+        forcedOf.set(index, availability.blocked);
+      } else if (availability.blocked !== undefined) {
         settle(index, 'blocked', availability.blocked);
         continue;
       }
       candidates.push(index);
-      slotsOf.set(index, slots);
+      slotsOf.set(index, used);
     }
     if (candidates.length === 0) continue;
 
@@ -129,7 +153,7 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
         continue;
       }
       const fromCell = cellOf(row, source.rows, mainOf(item.from));
-      if (fromCell.hash !== item.fromHash || fromCell.value === null) {
+      if (fromCell.hash !== item.fromHash || (fromCell.value === null && item.mode !== 'reset')) {
         settle(index, 'stale', STALE_TEXT);
         continue;
       }
@@ -138,8 +162,10 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
         settle(index, 'failed', 'This setting is already part of this copy in another row.');
         continue;
       }
-      for (const slot of slots) payload.push({ rowId: slot.rowId, value: fromCell.value, expectHash: hashOf(slot.value) });
-      pending.set(index, slots.map((slot) => ({ rowId: slot.rowId, from: item.from, to, expected: fromCell.value! })));
+      const writes = slots.map((slot) => ({ slot, value: item.mode === 'reset' ? withDefaults(row, fromCell.value, slot.value)! : fromCell.value! }));
+      for (const { slot, value } of writes) payload.push({ rowId: slot.rowId, value, expectHash: hashOf(slot.value) });
+      const forced = forcedOf.get(index);
+      pending.set(index, writes.map(({ slot, value }) => ({ rowId: slot.rowId, from: item.from, to, expected: value, ...(item.mode ? { mode: item.mode } : {}), ...(forced === undefined ? {} : { reason: forced }) })));
     }
     if (pending.size === 0) continue;
     const answers = await deps.write(to, payload);

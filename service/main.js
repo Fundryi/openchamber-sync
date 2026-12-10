@@ -1281,6 +1281,134 @@ var validateUnit = (unit, value) => {
 
 // src/service/differences.ts
 import { createHash as createHash2 } from "node:crypto";
+
+// src/shared/defaults.ts
+var DEFAULTS = {
+  agentActionsToolEnabled: false,
+  agentControlToolEnabled: true,
+  agentImageToolEnabled: false,
+  agentKnowledgeToolEnabled: true,
+  agentMemoryDreamingEnabled: false,
+  agentMemoryToolEnabled: false,
+  agentNotifyToolEnabled: false,
+  agentRenderToolEnabled: true,
+  agentSecretToolEnabled: true,
+  agentTerminalToolEnabled: false,
+  agentUsageToolEnabled: false,
+  agentWebToolEnabled: true,
+  agentWorkflowToolEnabled: false,
+  allowPromptingSubagentSessions: false,
+  autoDeleteAfterDays: 30,
+  autoDeleteEnabled: false,
+  autoSaveEnabled: true,
+  browserProvider: "builtin",
+  chatFontSize: 100,
+  codeBlockLineWrap: true,
+  collapsedModelProviders: [],
+  collapsibleThinkingBlocks: true,
+  collapsibleUserMessages: true,
+  confirmFileTreeMove: true,
+  copyMessagesAsPlainText: true,
+  cornerRadius: 18,
+  customMonoFont: "",
+  customProviderIcons: {},
+  customUiFont: "",
+  diffHideWhitespace: false,
+  diffLayoutPreference: "inline",
+  diffWrapLines: false,
+  documentAttachBehavior: "ask",
+  draftStartersVisible: true,
+  editorFontSize: 12,
+  expandReasoningWhileStreaming: false,
+  favoriteAgents: [],
+  favoriteModels: [],
+  fileEditorKeymap: "default",
+  fileEditorVimMappings: "",
+  fileEditorWrapLines: true,
+  fileTreeSide: "right",
+  fontSize: 100,
+  gitChangesViewMode: "flat",
+  hiddenModels: [],
+  inputSpellcheckEnabled: false,
+  isolatedSpacesEnabled: false,
+  keepEarlierReplies: true,
+  largeTextPasteBehavior: "ask",
+  layoutAnimations: true,
+  maxLastMessageLength: 250,
+  mergedWorktreeCleanupEnabled: false,
+  mermaidRenderingMode: "svg",
+  mobileReturnKeySends: false,
+  monoFont: "system-mono",
+  nativeNotificationsEnabled: false,
+  notificationMode: "hidden-only",
+  notifyOnCompletion: true,
+  notifyOnError: true,
+  notifyOnPullRequests: true,
+  notifyOnQuestion: true,
+  notifyOnSubtasks: true,
+  openLinksInBrowserPanel: false,
+  openTrackerLinksOnBoard: true,
+  padding: 100,
+  promptNavigatorEnabled: true,
+  providerOrder: [],
+  reportUsage: true,
+  savePastedImagesAsFiles: false,
+  selectionApprovalText: "",
+  sessionGoalChecker: "small-model",
+  sessionGoalDefaultBudget: 200000,
+  sessionGoalDefaultBudgetEnabled: false,
+  sessionGoalEnabled: true,
+  sessionGoalMaxAutoTurns: 20,
+  sessionRecapEnabled: true,
+  sessionRetentionAction: "archive",
+  sessionRetentionIncludeInWork: false,
+  sessionRetentionOnlyArchived: false,
+  sessionReviewOfferEnabled: false,
+  sessionSuggestionEnabled: true,
+  sessionTabsEnabled: false,
+  sessionTabsPerWorkspace: false,
+  sessionWorkEnabled: true,
+  sessionWorkIncludesPinned: false,
+  shortcutOverrides: {},
+  showDeletionDialog: true,
+  showOpenCodeUpdateNotifications: true,
+  showSplitAssistantMessageActions: false,
+  showToolFileIcons: true,
+  showTurnChangedFiles: false,
+  sidebarHiddenPages: [],
+  sidebarHiddenSections: [],
+  sidebarKeepPinnedInPlace: true,
+  sidebarKeepWorkInPlace: false,
+  sidebarListSessionGrouping: "project",
+  sidebarPageOrder: [],
+  sidebarProjectDisplayMode: "all",
+  sidebarProjectSortOrder: "manual",
+  sidebarSections: [{ kind: "builtin", id: "pages" }, { kind: "builtin", id: "chats" }, { kind: "builtin", id: "pinned" }, { kind: "builtin", id: "work" }, { kind: "builtin", id: "projects" }],
+  sidebarShowChatsSection: true,
+  sidebarShowPinnedSection: true,
+  sidebarShowSubagentSessions: true,
+  sidebarShowWorkSection: true,
+  sidebarViewMode: "timeline",
+  sidebarWorktreeNameByBranch: false,
+  stickyUserHeader: false,
+  summarizeLastMessage: false,
+  summaryLength: 100,
+  summaryThreshold: 200,
+  tableCellWrap: true,
+  terminalCloseOnExit: true,
+  terminalFontSize: 14,
+  terminalOpenOnProjectAction: true,
+  timeFormatPreference: "auto",
+  toolJsonViewMode: "summary",
+  uiFont: "system",
+  uiFontWeight: "regular",
+  userMessageRenderingMode: "markdown",
+  weekStartPreference: "auto",
+  workStatusPanelEnabled: true,
+  worktreeArchiveOnDoneEnabled: false
+};
+
+// src/service/differences.ts
 var SHOWN_VIEWS = ["desktop", "web", "mobile"];
 var COUNTED = new Set(["differs", "blocked", "didNotStick"]);
 var entriesOf = (unit) => keysOf(unit).flatMap((key) => Object.hasOwn(CATALOG, key) ? [CATALOG[key]] : []);
@@ -1333,6 +1461,17 @@ var isKept = (row, kept) => {
 };
 var sameValue = (row, a, b) => unitEquals(row.entries, a ?? {}, b ?? {});
 var unresettable = (row, from, to) => row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && (from === null || CATALOG[key].clearWith === undefined));
+var hasDefault = (key) => Object.hasOwn(DEFAULTS, key);
+var withDefaults = (row, parent, target) => {
+  const filled = { ...parent ?? {} };
+  for (const key of row.keys) {
+    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || !hasDefault(key))
+      continue;
+    filled[key] = DEFAULTS[key];
+  }
+  return Object.keys(filled).length === 0 ? null : filled;
+};
+var sameAsParent = (row, parent, target) => sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target), target);
 var stateOf = (input, machineId, row, mine, parentValue) => {
   const key = pairKey(machineId, row.id);
   const follow = input.follow[machineId];
@@ -1343,18 +1482,21 @@ var stateOf = (input, machineId, row, mine, parentValue) => {
   const slots = targetSlots(row, mine);
   if (input.didNotStick[key]?.hash === mine.hash || row.slots && slots.some((slot) => input.didNotStick[pairKey(machineId, slot.rowId)]?.hash === hashOf(slot.value)))
     return { state: "didNotStick" };
+  const defaults = [...new Set(slots.flatMap((slot) => unresettable(row, parentValue, slot.value)))];
   const reason = input.blocked[key];
   if (reason !== undefined)
-    return { state: "blocked", reason };
-  const defaults = [...new Set(slots.flatMap((slot) => unresettable(row, parentValue, slot.value)))];
-  if (defaults.length > 0)
-    return { state: "blocked", reason: `${defaults.join(", ")} ${defaults.length === 1 ? "uses" : "use"} the default on the parent. Version 1 cannot reset a setting to its default.` };
+    return { state: "blocked", reason, ...defaults.length === 0 && parentValue !== null ? { fix: "force" } : {} };
+  if (defaults.length > 0) {
+    const known = defaults.every(hasDefault);
+    const used = `${defaults.join(", ")} ${defaults.length === 1 ? "uses" : "use"} OpenChamber's default on the parent.`;
+    return known ? { state: "blocked", reason: used, fix: "reset" } : { state: "blocked", reason: `${used} Settings Sync does not know that default, so it cannot reset it.` };
+  }
   return { state: "differs" };
 };
 var VIEW_ORDER = ["computer", "desktop", "web", "mobile"];
 var signatureOf = (row) => JSON.stringify([
   Object.entries(row.values).map(([id, cell]) => [id, cell.hash]).sort(),
-  row.differences.map((difference) => [difference.machineId, difference.state, difference.reason ?? null]).sort()
+  row.differences.map((difference) => [difference.machineId, difference.state, difference.reason ?? null, difference.fix ?? null]).sort()
 ]);
 var groupViews = (rows) => {
   const byBase = new Map;
@@ -1411,7 +1553,7 @@ var computeDifferences = (input) => {
         if (id === input.parentId)
           continue;
         const mine = values[id];
-        if (targetSlots(def, mine).every((slot) => sameValue(def, parent.value, slot.value)))
+        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value)))
           continue;
         const key = pairKey(id, def.id);
         const known = input.firstSeen[key];
@@ -1427,8 +1569,8 @@ var computeDifferences = (input) => {
           seen = { since: input.now, changedOn, parentHash: parent.hash, machineHash: mine.hash };
         }
         firstSeen[key] = seen;
-        const { state, reason } = stateOf(input, id, def, mine, parent.value);
-        differences.push({ machineId: id, state, ...reason === undefined ? {} : { reason }, since: seen.since, changedOn: seen.changedOn });
+        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value);
+        differences.push({ machineId: id, state, ...reason === undefined ? {} : { reason }, ...fix === undefined ? {} : { fix }, since: seen.since, changedOn: seen.changedOn });
       }
     }
     return { id: def.id, group: def.id, category: def.category, keys: [...def.keys], view: def.view, reloadOnly: def.reloadOnly, values, differences };
@@ -1484,6 +1626,7 @@ var applyItems = async (items, deps) => {
     }
     const candidates = [];
     const slotsOf = new Map;
+    const forcedOf = new Map;
     for (const index of indexes) {
       const item = items[index];
       const row = ROW_BY_ID.get(item.rowId);
@@ -1502,35 +1645,57 @@ var applyItems = async (items, deps) => {
       }
       const fromName = deps.nameOf(item.from);
       const toName = deps.nameOf(item.to);
-      if (fromValue === null) {
-        settle(index, "blocked", `${fromName} uses the default here. Version 1 cannot reset a setting to its default.`);
-        continue;
-      }
       const unclearable = [...new Set(slots.flatMap((slot) => unresettable(row, fromValue, slot.value)))];
-      if (unclearable.length > 0) {
-        settle(index, "blocked", `${unclearable.join(", ")} ${unclearable.length === 1 ? "uses" : "use"} the default on ${fromName}. Version 1 cannot reset it on ${toName}.`);
+      if (item.mode === "reset") {
+        if (unclearable.length === 0) {
+          settle(index, "failed", `${toName} does not differ from ${fromName} by OpenChamber's default here, so there is nothing to reset.`);
+          continue;
+        }
+        const unknown = unclearable.filter((key) => !hasDefault(key));
+        if (unknown.length > 0) {
+          settle(index, "failed", `Settings Sync does not know OpenChamber's default for ${unknown.join(", ")}, so it cannot reset it on ${toName}.`);
+          continue;
+        }
+      } else if (fromValue === null) {
+        settle(index, "blocked", `${fromName} uses OpenChamber's default here. Use Reset to default instead.`);
+        continue;
+      } else if (unclearable.length > 0) {
+        settle(index, "blocked", `${unclearable.join(", ")} ${unclearable.length === 1 ? "uses" : "use"} OpenChamber's default on ${fromName}. Use Reset to default for ${toName} instead.`);
         continue;
       }
-      const valid = validateUnit(slotUnitOf(row), fromValue);
-      if (!valid.ok) {
-        settle(index, "failed", `The value on ${fromName} cannot be copied: ${valid.reason}.`);
+      const used = item.mode === "reset" ? slots.filter((slot) => unresettable(row, fromValue, slot.value).length > 0) : slots;
+      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: item.mode === "reset" ? withDefaults(row, fromValue, slot.value) : fromValue }));
+      if (planned.some((slot) => slot.next === null)) {
+        settle(index, "failed", `Settings Sync cannot reset this setting on ${toName}.`);
         continue;
       }
-      if (slots.every((slot) => sameValue(row, fromValue, slot.value) && hashOf(fromValue) === hashOf(slot.value))) {
+      const invalid = planned.map((slot) => validateUnit(slotUnitOf(row), slot.next)).find((check) => !check.ok);
+      if (invalid !== undefined && !invalid.ok) {
+        settle(index, "failed", item.mode === "reset" ? `OpenChamber's default cannot be written here: ${invalid.reason}.` : `The value on ${fromName} cannot be copied: ${invalid.reason}.`);
+        continue;
+      }
+      if (planned.every((slot) => sameValue(row, slot.next, slot.value) && hashOf(slot.next) === hashOf(slot.value))) {
         settle(index, "applied");
         continue;
       }
-      const availability = await deps.check(slotUnitOf(row), fromValue, to);
+      const checked = planned.find((slot) => slot.next !== null).next;
+      const availability = await deps.check(slotUnitOf(row), checked, to);
       if (!availability.supported) {
         settle(index, "failed", "This setting is not one Settings Sync knows.");
         continue;
       }
-      if (availability.blocked !== undefined) {
+      if (item.mode === "force") {
+        if (availability.blocked === undefined) {
+          settle(index, "failed", `Copy anyway is only for a setting ${toName} cannot use. Copy it the normal way.`);
+          continue;
+        }
+        forcedOf.set(index, availability.blocked);
+      } else if (availability.blocked !== undefined) {
         settle(index, "blocked", availability.blocked);
         continue;
       }
       candidates.push(index);
-      slotsOf.set(index, slots);
+      slotsOf.set(index, used);
     }
     if (candidates.length === 0)
       continue;
@@ -1546,7 +1711,7 @@ var applyItems = async (items, deps) => {
         continue;
       }
       const fromCell = cellOf(row, source.rows, mainOf(item.from));
-      if (fromCell.hash !== item.fromHash || fromCell.value === null) {
+      if (fromCell.hash !== item.fromHash || fromCell.value === null && item.mode !== "reset") {
         settle(index, "stale", STALE_TEXT);
         continue;
       }
@@ -1555,9 +1720,11 @@ var applyItems = async (items, deps) => {
         settle(index, "failed", "This setting is already part of this copy in another row.");
         continue;
       }
-      for (const slot of slots)
-        payload.push({ rowId: slot.rowId, value: fromCell.value, expectHash: hashOf(slot.value) });
-      pending.set(index, slots.map((slot) => ({ rowId: slot.rowId, from: item.from, to, expected: fromCell.value })));
+      const writes = slots.map((slot) => ({ slot, value: item.mode === "reset" ? withDefaults(row, fromCell.value, slot.value) : fromCell.value }));
+      for (const { slot, value } of writes)
+        payload.push({ rowId: slot.rowId, value, expectHash: hashOf(slot.value) });
+      const forced = forcedOf.get(index);
+      pending.set(index, writes.map(({ slot, value }) => ({ rowId: slot.rowId, from: item.from, to, expected: value, ...item.mode ? { mode: item.mode } : {}, ...forced === undefined ? {} : { reason: forced } })));
     }
     if (pending.size === 0)
       continue;
@@ -4785,7 +4952,7 @@ var createControl = (deps) => {
         const parentValue = cellOf(row, parentValues, mainWindowOf(parentId)).value;
         if (parentValue === null)
           return [];
-        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameValue(row, parentValue, slot.value));
+        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value));
         return differs ? [{ row, parentValue }] : [];
       });
       if (needed.length === 0)
@@ -5535,7 +5702,9 @@ var createControl = (deps) => {
   };
   const recordApplied = (draft, item) => {
     delete draft.didNotStick[pairKey(item.to, item.rowId)];
-    history(draft, `Copied ${rowLabel(ROW_BY_ID.get(item.rowId))} from ${nameOf(item.from)} to ${nameOf(item.to)}.`, { kind: "applied", rowId: item.rowId, from: item.from, to: item.to });
+    const setting = rowLabel(ROW_BY_ID.get(item.rowId));
+    const text = item.mode === "reset" ? `Reset ${setting} to OpenChamber's default on ${nameOf(item.to)}.` : item.mode === "force" ? `Copied ${setting} from ${nameOf(item.from)} to ${nameOf(item.to)} anyway (${(item.reason ?? "it may not be usable there").replace(/[.\s]+$/, "")}).` : `Copied ${setting} from ${nameOf(item.from)} to ${nameOf(item.to)}.`;
+    history(draft, text, { kind: "applied", rowId: item.rowId, from: item.from, to: item.to });
   };
   const readBack = async (item, uncertain, final, cancelled) => {
     const read = await rowsOf(item.to);
@@ -7684,7 +7853,9 @@ var parseItems = (body) => {
   return items.map((item, index) => {
     if (!isObject(item))
       throw invalid(`items[${index}] must be an object.`);
-    const parsed = { rowId: rowId(item, "rowId"), from: machineId(item, "from"), to: machineId(item, "to"), fromHash: item.fromHash, toHash: item.toHash };
+    if (item.mode !== undefined && item.mode !== "reset" && item.mode !== "force")
+      throw invalid(`items[${index}].mode must be reset, force or left out.`);
+    const parsed = { rowId: rowId(item, "rowId"), from: machineId(item, "from"), to: machineId(item, "to"), fromHash: item.fromHash, toHash: item.toHash, ...item.mode === undefined ? {} : { mode: item.mode } };
     if (typeof parsed.fromHash !== "string" || !HASH2.test(parsed.fromHash))
       throw invalid(`items[${index}].fromHash must be the hash the screen showed.`);
     if (typeof parsed.toHash !== "string" || !HASH2.test(parsed.toHash))
@@ -7871,7 +8042,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.10.3",
+  version: "0.11.0",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",

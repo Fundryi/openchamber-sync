@@ -68,7 +68,8 @@ const parseItems = (body: Record<string, unknown>): ApplyItem[] => {
   const seen = new Set<string>();
   return items.map((item: unknown, index) => {
     if (!isObject(item)) throw invalid(`items[${index}] must be an object.`);
-    const parsed = { rowId: rowId(item, 'rowId'), from: machineId(item, 'from'), to: machineId(item, 'to'), fromHash: item.fromHash, toHash: item.toHash };
+    if (item.mode !== undefined && item.mode !== 'reset' && item.mode !== 'force') throw invalid(`items[${index}].mode must be reset, force or left out.`);
+    const parsed = { rowId: rowId(item, 'rowId'), from: machineId(item, 'from'), to: machineId(item, 'to'), fromHash: item.fromHash, toHash: item.toHash, ...(item.mode === undefined ? {} : { mode: item.mode }) };
     if (typeof parsed.fromHash !== 'string' || !HASH.test(parsed.fromHash)) throw invalid(`items[${index}].fromHash must be the hash the screen showed.`);
     if (typeof parsed.toHash !== 'string' || !HASH.test(parsed.toHash)) throw invalid(`items[${index}].toHash must be the hash the screen showed.`);
     const key = `${parsed.rowId}|${parsed.to}`;

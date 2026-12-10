@@ -12,7 +12,8 @@ export interface Received { at: number; rowId: string; from: string }
 export type Signal = 'seen' | 'notSeen' | 'unknown' | 'reload';
 export type Copy = 'ready' | 'missing' | 'outdated' | 'managedElsewhere' | 'unknown';
 export interface AppConnection { key: string; name: string; added: boolean }
-export interface Difference { machineId: string; state: DiffState; reason?: string; since: number; changedOn: 'parent' | 'machine' | 'unknown' }
+export type Fix = 'reset' | 'force';
+export interface Difference { machineId: string; state: DiffState; reason?: string; since: number; changedOn: 'parent' | 'machine' | 'unknown'; fix?: Fix }
 export interface SlotValue { value: UnitValue | null; hash: string }
 export interface RowValue extends SlotValue { slots?: Record<MainWindow, SlotValue> }
 export interface Row {
@@ -70,5 +71,5 @@ export interface App {
   redraw: () => void;
 }
 
-export interface ApplyItem { rowId: string; from: string; to: string; fromHash: string; toHash: string }
+export interface ApplyItem { rowId: string; from: string; to: string; fromHash: string; toHash: string; mode?: Fix }
 export interface ApplyResult { rowId: string; to: string; result: ApplyOutcome; text?: string; signal?: Signal }

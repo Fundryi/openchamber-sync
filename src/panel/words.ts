@@ -73,6 +73,9 @@ export const connectionLine = ({ name, source, thisMachine, deviceLabel }: Pick<
   return deviceLabel ? `${how} On ${name} it is the device '${deviceLabel}'.` : how;
 };
 
+export const RESET_LABEL = (machine: string): string => `Reset ${machine} to default`;
+export const FORCE_CONFIRM = (reason: string, target: string): string => `${capital(reason.trim().replace(/[.\s]+$/, ''))}. ${target} may not be able to use it. Copy it anyway?`;
+
 export const INSTALL_CONFIRM = (name: string): string => `This installs Settings Sync on ${name} and lets it run there.`;
 export const NOT_READY = ({ name, copy, managedBy }: Pick<Machine, 'name' | 'copy' | 'managedBy'>): string => (copy === 'managedElsewhere' && managedBy
   ? `${name} is managed from ${managedBy}, so it is not compared here.`

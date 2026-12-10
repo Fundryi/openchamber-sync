@@ -99,7 +99,7 @@ Every button says exactly what happens. **Copy This PC → Server** copies the p
 Before it writes, Settings Sync checks two things:
 
 - Both values are still the ones you saw. If someone changed one in the meantime, nothing is copied and you see the new values.
-- A model, agent or theme named in the value exists on the target. If not, the copy is blocked and the panel says why.
+- A model, agent or theme named in the value exists on the target. If not, the copy is blocked and the panel says why; **Copy anyway** writes it regardless.
 
 ### Desktop app, browser and phone
 
@@ -157,7 +157,7 @@ The full list is in [`src/shared/catalog.ts`](src/shared/catalog.ts).
 ## Limits
 
 - **Offline machines** show as offline and catch up when they are back.
-- **No resets.** Settings Sync copies values. It cannot reset a setting to the OpenChamber default, so a difference where the parent uses the default shows as blocked.
+- **Resets write the default.** When the parent leaves a setting at OpenChamber's default and another machine changed it, **Reset to default** writes that default there, for the settings whose default is known from OpenChamber's source. Other such differences stay blocked. A value equal to the default counts as the same.
 - **Same-moment edits.** If someone changes the same setting on the target in the same second, one of the two changes wins.
 - **VS Code** does not load extensions, so it is not included.
 

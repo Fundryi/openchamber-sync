@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { APPLY_MAX_BYTES, APPLY_MAX_ITEMS, applyBatches, createClient, tabOf } from '../src/panel/client.ts';
 import type { Request } from '../src/panel/client.ts';
-import { applyNotices, applyTo, cardOrder, columns, copyText, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
+import { applyNotices, applyTo, bundleFix, fixItem, cardOrder, columns, copyText, splitSlots, valueAt, windowsOf, bundleApply, bundleTake, bundlesOf, diffOf, historyText, linesOf, machineBundles, parentDefault, takeFrom, targets, uniqueItems, visibleBundles } from '../src/panel/model.ts';
 import { draft, leaveAdd, takeLink } from '../src/panel/draft.ts';
 import { chooseFocus } from '../src/panel/focus.ts';
-import { connectionLine, machineProblem, statusWord, PLAIN_HTTP_NOTE, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
+import { connectionLine, FORCE_CONFIRM, RESET_LABEL, machineProblem, statusWord, PLAIN_HTTP_NOTE, plainText, rowsName, viewNote, viewsLabel } from '../src/panel/words.ts';
 import type { ApplyItem, Difference, Row, State } from '../src/panel/types.ts';
 
 const hash = (letter: string): string => letter.repeat(64);
@@ -157,6 +157,31 @@ test('this machine comes first, then the parent, and every copy arrow points fro
   assert.deepEqual(cardOrder(pcParent, 'laptop'), ['pc', 'laptop']);
   assert.deepEqual(copyText(pcParent, cardOrder(pcParent, 'laptop'), 'pc', 'laptop'), { label: 'Copy Office PC → Laptop', name: 'Copy Office PC → Laptop' });
   assert.deepEqual(copyText(pcParent, cardOrder(pcParent, 'laptop'), 'laptop', 'pc'), { label: 'Copy Office PC ← Laptop', name: 'Copy Laptop → Office PC' });
+});
+
+test('a blocked row with a fix carries its mode and never joins the bulk copy; one without a fix stays blocked', () => {
+  const state = fake();
+  const corner = rowOf(state, 'cornerRadius');
+  const theme = rowOf(state, 'theme@mobile');
+  corner.differences = [{ ...corner.differences[0]!, fix: 'reset' }, corner.differences[1]!];
+  theme.differences = [{ ...theme.differences[0]!, fix: 'force' }];
+  assert.deepEqual(fixItem(state, corner, corner.differences[0]!), { rowId: 'cornerRadius', from: 'server', to: 'pc', fromHash: hash('0'), toHash: hash('1'), mode: 'reset' });
+  assert.deepEqual(fixItem(state, theme, theme.differences[0]!), { rowId: 'theme@mobile', from: 'server', to: 'pc', fromHash: hash('e'), toHash: hash('f'), mode: 'force' });
+  assert.equal(fixItem(state, corner, { ...corner.differences[0]!, fix: 'force' }), undefined);
+  assert.equal(fixItem(state, corner, { ...corner.differences[0]!, fix: undefined }), undefined);
+  assert.equal(fixItem(state, corner, corner.differences[1]!), undefined);
+  assert.deepEqual(bundleFix(state, bundleOf(state, 'theme@mobile'), 'pc')?.fix, 'force');
+  assert.equal(bundleFix(state, bundleOf(state, 'theme@mobile'), 'laptop'), undefined);
+  assert.deepEqual(targets(state, bundleOf(state, 'cornerRadius')), []);
+  assert.deepEqual(targets(state, bundleOf(state, 'theme@mobile')), []);
+  assert.equal(RESET_LABEL('Office PC'), 'Reset Office PC to default');
+  const reset = fixItem(state, corner, corner.differences[0]!)!;
+  assert.deepEqual(applyNotices({ sent: [reset], results: [{ rowId: 'cornerRadius', to: 'pc', result: 'applied', signal: 'seen' }], unknown: [], unsent: [] }, state), [{ tone: 'success', title: "Reset Corner radius (All views) to OpenChamber's default on Office PC.", body: 'Open windows there updated.' }]);
+  const two = [reset, { ...reset, rowId: 'uiFont' }];
+  assert.deepEqual(applyNotices({ sent: two, results: two.map((item) => ({ rowId: item.rowId, to: 'pc', result: 'applied' as const, signal: 'notSeen' as const })), unknown: [], unsent: [] }, state), [{ tone: 'warning', title: "Reset 2 settings to OpenChamber's default on Office PC.", body: "Corner radius (All views); UI font (All views). Its open windows didn't get the signal. Reload them there." }]);
+  const forced = fixItem(state, theme, theme.differences[0]!)!;
+  assert.equal(applyNotices({ sent: [forced], results: [{ rowId: 'theme@mobile', to: 'pc', result: 'applied', signal: 'seen' }], unknown: [], unsent: [] }, state)[0]!.title, 'Copied to Office PC (phone). Open windows there updated.');
+  assert.equal(FORCE_CONFIRM('the theme "midnight" is not installed on Office PC.', 'Office PC'), 'The theme "midnight" is not installed on Office PC. Office PC may not be able to use it. Copy it anyway?');
 });
 
 test('apply calls stay within 200 items and the byte cap, in order and complete', () => {

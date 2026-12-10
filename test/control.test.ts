@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { applyItems } from '../src/service/apply.ts';
+import { applyItems, STALE_TEXT } from '../src/service/apply.ts';
 import type { ApplyDeps, ApplyItem, MachineRows, RowWriteResult, WriteItem } from '../src/service/apply.ts';
 import { parseAppConnections, readAppConnections } from '../src/service/app-connections.ts';
 import type { AppConnection } from '../src/service/app-connections.ts';
@@ -123,9 +123,9 @@ test('differences carry state, since and changedOn, and only counted states coun
     blocked: { [`${M}|defaultModel`]: 'model "a/b" is not available on Laptop' },
     didNotStick: { [`${M}|padding@web`]: { hash: hashOf({ padding: 120 }) } },
   }));
-  const stateOf = (id: string) => states.rows.find((item) => item.id === id)!.differences.map(({ state, reason }) => ({ state, reason }));
-  assert.deepEqual(stateOf('fontSize@desktop'), [{ state: 'notFollowed', reason: undefined }]);
-  assert.deepEqual(stateOf('defaultModel'), [{ state: 'blocked', reason: 'model "a/b" is not available on Laptop' }]);
+  const stateOf = (id: string) => states.rows.find((item) => item.id === id)!.differences.map(({ state, reason, fix }) => ({ state, reason, fix }));
+  assert.deepEqual(stateOf('fontSize@desktop'), [{ state: 'notFollowed', reason: undefined, fix: undefined }]);
+  assert.deepEqual(stateOf('defaultModel'), [{ state: 'blocked', reason: 'model "a/b" is not available on Laptop', fix: 'force' }]);
   assert.equal(stateOf('diffLayoutPreference')[0]!.state, 'keepDifferent');
   assert.equal(stateOf('padding@web')[0]!.state, 'notFollowed');
   assert.deepEqual(stateOf('theme@web'), []);
@@ -135,11 +135,33 @@ test('differences carry state, since and changedOn, and only counted states coun
       [M]: valuesWith({ zenModel: { zenModel: 'zen/x' }, defaultModel: { defaultModel: 'a/c', defaultVariant: 'high' }, 'theme@web': { lightThemeId: 'y', useSystemTheme: true } }),
     },
   }));
-  const reasonOf = (id: string) => defaults.rows.find((item) => item.id === id)!.differences.map(({ state, reason }) => `${state}: ${reason}`);
-  assert.deepEqual(reasonOf('zenModel'), ['blocked: zenModel uses the default on the parent. Version 1 cannot reset a setting to its default.']);
+  const reasonOf = (id: string) => defaults.rows.find((item) => item.id === id)!.differences.map(({ state, reason, fix }) => `${state}: ${reason}${fix ? ` [${fix}]` : ''}`);
+  const unknownDefault = 'OpenChamber\'s default on the parent. Settings Sync does not know that default, so it cannot reset it.';
+  assert.deepEqual(reasonOf('zenModel'), [`blocked: zenModel uses ${unknownDefault}`]);
   assert.deepEqual(reasonOf('defaultModel'), ['differs: undefined']);
-  assert.deepEqual(reasonOf('theme@web'), ['blocked: useSystemTheme uses the default on the parent. Version 1 cannot reset a setting to its default.']);
+  assert.deepEqual(reasonOf('theme@web'), [`blocked: useSystemTheme uses ${unknownDefault}`]);
   assert.equal(states.counts.differences, 1);
+
+  const proven = computeDifferences(diffInput({
+    values: {
+      [P]: valuesWith({ 'fontSize@desktop': null, 'chatFontSize@desktop': null, 'sidebarShowWorkSection@desktop': null, 'sidebarKeepWorkInPlace@desktop': null, defaultModel: { defaultModel: 'a/b' }, autoDeleteAfterDays: null }),
+      [M]: valuesWith({ 'fontSize@desktop': { fontSize: 130 }, 'chatFontSize@desktop': { chatFontSize: 100 }, 'sidebarShowWorkSection@desktop': { sidebarShowWorkSection: true }, 'sidebarKeepWorkInPlace@desktop': { sidebarKeepWorkInPlace: true }, defaultModel: { defaultModel: 'a/c' }, autoDeleteAfterDays: { autoDeleteAfterDays: 30 } }),
+    },
+    blocked: { [`${M}|defaultModel`]: 'model "a/b" is not available on Laptop' },
+  }));
+  const fixOf = (id: string) => proven.rows.find((item) => item.id === id)!.differences.map(({ state, fix }) => `${state}${fix ? ` ${fix}` : ''}`);
+  assert.deepEqual(fixOf('fontSize@desktop'), ['blocked reset']);
+  assert.deepEqual(fixOf('sidebarKeepWorkInPlace@desktop'), ['blocked reset']);
+  assert.deepEqual(fixOf('chatFontSize@desktop'), []);
+  assert.deepEqual(fixOf('sidebarShowWorkSection@desktop'), []);
+  assert.deepEqual(fixOf('autoDeleteAfterDays'), []);
+  assert.deepEqual(fixOf('defaultModel'), ['blocked force']);
+  assert.equal(proven.counts.differences, 3);
+  const both = computeDifferences(diffInput({
+    values: { [P]: valuesWith({ defaultModel: null }), [M]: valuesWith({ defaultModel: { defaultModel: 'a/c' } }) },
+    blocked: { [`${M}|defaultModel`]: 'model "a/c" is not available on Laptop' },
+  }));
+  assert.deepEqual(both.rows.find((item) => item.id === 'defaultModel')!.differences.map(({ fix }) => fix ?? null), [null]);
 });
 
 test('views of one setting with equal values and equal difference states share a group, and counts take each group once', () => {
@@ -411,6 +433,67 @@ test('apply refuses stale, default, blocked, invalid and off-parent items withou
   const taken = await applyItems([{ rowId: 'locale', from: M, to: P, fromHash: hashOf({ locale: 'en' }), toHash: hashOf({ locale: 'de' }) }], world.deps);
   assert.equal(taken.results[0]!.result, 'applied');
   assert.deepEqual(world.writes.map((entry) => entry.to), [P]);
+});
+
+test('reset writes the proven default through the stale check, force skips only the availability check, and both refuse the rows they do not fit', async () => {
+  const world = applyWorld({
+    [P]: { 'fontSize@desktop': null, zenModel: null, defaultModel: { defaultModel: 'gone/model' }, locale: { locale: 'de' } },
+    [M]: { 'fontSize@desktop': { fontSize: 130 }, zenModel: { zenModel: 'zen/x' }, defaultModel: { defaultModel: 'a/c' }, locale: { locale: 'en' } },
+  });
+  const reset = await applyItems([item('fontSize@desktop', null, { fontSize: 130 }, { mode: 'reset' })], world.deps);
+  assert.deepEqual(reset.results, [{ rowId: 'fontSize@desktop', to: M, result: 'applied' }]);
+  assert.deepEqual(world.writes, [{ to: M, items: [{ rowId: 'fontSize@desktop', value: { fontSize: 100 }, expectHash: hashOf({ fontSize: 130 }) }] }]);
+  assert.deepEqual(reset.written, [{ rowId: 'fontSize@desktop', from: P, to: M, expected: { fontSize: 100 }, mode: 'reset' }]);
+  world.writes.length = 0;
+  const refused = await applyItems([
+    item('fontSize@desktop', null, { fontSize: 130 }, { mode: 'reset' }),
+    item('zenModel', null, { zenModel: 'zen/x' }, { mode: 'reset' }),
+    item('locale', { locale: 'de' }, { locale: 'en' }, { mode: 'reset' }),
+  ], world.deps);
+  assert.deepEqual(refused.results.map((result) => [result.result, result.text]), [
+    ['stale', STALE_TEXT],
+    ['failed', 'Settings Sync does not know OpenChamber\'s default for zenModel, so it cannot reset it on Laptop.'],
+    ['failed', 'Laptop does not differ from Parent by OpenChamber\'s default here, so there is nothing to reset.'],
+  ]);
+  const forceOther = await applyItems([item('locale', { locale: 'de' }, { locale: 'en' }, { mode: 'force' })], world.deps);
+  assert.deepEqual(forceOther.results.map((result) => [result.result, result.text]), [['failed', 'Copy anyway is only for a setting Laptop cannot use. Copy it the normal way.']]);
+  const forceDefault = await applyItems([item('zenModel', null, { zenModel: 'zen/x' }, { mode: 'force' })], world.deps);
+  assert.equal(forceDefault.results[0]!.result, 'blocked');
+  assert.equal(world.writes.length, 0);
+  world.steps.length = 0;
+  const forced = await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'a/c' }, { mode: 'force' })], world.deps);
+  assert.deepEqual(forced.results, [{ rowId: 'defaultModel', to: M, result: 'applied' }]);
+  assert.ok(world.steps.includes('check defaultModel'));
+  assert.deepEqual(forced.written, [{ rowId: 'defaultModel', from: P, to: M, expected: { defaultModel: 'gone/model' }, mode: 'force', reason: 'model "gone/model" is not available on Laptop' }]);
+  const staleForce = await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'a/c' }, { mode: 'force' })], world.deps);
+  assert.equal(staleForce.results[0]!.result, 'stale');
+  const normal = await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'gone/model' })], world.deps);
+  assert.equal(normal.results[0]!.result, 'applied');
+  const plain = applyWorld({ [P]: { defaultModel: { defaultModel: 'gone/model' } }, [M]: { defaultModel: { defaultModel: 'a/c' } } });
+  assert.equal((await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'a/c' })], plain.deps)).results[0]!.result, 'blocked');
+  assert.equal(plain.writes.length, 0);
+});
+
+test('the bulk copy never carries a reset or force, and the apply route refuses an unknown mode', async () => {
+  const { applyTo } = await import('../src/panel/model.ts');
+  const row = { id: 'fontSize@desktop', group: 'fontSize@desktop', category: 'look', keys: ['fontSize'], view: 'desktop', reloadOnly: false, values: { [P]: { value: null, hash: hashOf(null) }, [M]: { value: { fontSize: 130 }, hash: hashOf({ fontSize: 130 }) } }, differences: [] };
+  for (const fix of ['reset', 'force'] as const) {
+    const difference = { machineId: M, state: 'blocked' as const, reason: 'x', fix, since: 1, changedOn: 'unknown' as const };
+    const made = applyTo({ parentId: P } as unknown as Parameters<typeof applyTo>[0], row as unknown as Parameters<typeof applyTo>[1], difference as unknown as Parameters<typeof applyTo>[2]);
+    assert.ok(made === undefined || (made as { mode?: string }).mode === undefined);
+  }
+  const never = new Promise<never>(() => {});
+  const control = { apply: () => never } as unknown as Parameters<typeof createHandler>[0]['control'];
+  const server = http.createServer(createHandler({ token: 't', control, peer: {} as Peer, log: () => {} }));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const response = await fetch(`http://127.0.0.1:${port}/apply`, { method: 'POST', headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [{ rowId: 'locale', from: P, to: M, fromHash: hashOf(null), toHash: hashOf(null), mode: 'replace' }] }) });
+    assert.equal(response.status, 400);
+    assert.equal(((await response.json()) as { text: string }).text, 'items[0].mode must be reset, force or left out.');
+  } finally {
+    server.close();
+  }
 });
 
 interface Remote {

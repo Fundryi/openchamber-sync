@@ -1,8 +1,8 @@
 import { CATALOG } from '../shared/catalog.ts';
 import { canonical } from '../shared/types.ts';
 import type { Json, UnitValue } from '../shared/types.ts';
-import type { ApplyItem, ApplyOutcome, ApplyResult, Difference, DiffState, HistoryEntry, Machine, MainWindow, Row, Signal, State, View } from './types.ts';
-import { closed, keyLabel, plainText, rowLabel, rowNameOf, rowsName, VIEW_ORDER, viewOf } from './words.ts';
+import type { ApplyItem, ApplyOutcome, ApplyResult, Difference, DiffState, Fix, HistoryEntry, Machine, MainWindow, Row, Signal, State, View } from './types.ts';
+import { closed, count, keyLabel, plainText, rowLabel, rowNameOf, rowsName, VIEW_ORDER, viewOf } from './words.ts';
 
 const DECIDE: ReadonlySet<DiffState> = new Set(['differs', 'blocked', 'didNotStick']);
 const APPLICABLE: ReadonlySet<DiffState> = new Set(['differs', 'didNotStick']);
@@ -60,6 +60,22 @@ export const applyTo = (state: State, row: Row, difference: Difference): ApplyIt
 export const takeFrom = (state: State, row: Row, difference: Difference): ApplyItem | undefined => (
   state.parentId !== undefined && needsDecision(difference) ? applyItem(row, difference.machineId, state.parentId) : undefined
 );
+
+export const fixItem = (state: Pick<State, 'parentId'>, row: Row, difference: Difference): ApplyItem | undefined => {
+  if (state.parentId === undefined || difference.state !== 'blocked' || difference.fix === undefined) return undefined;
+  const source = row.values[state.parentId];
+  const target = row.values[difference.machineId];
+  if (!source || !target || (difference.fix === 'force' && source.value === null)) return undefined;
+  return { rowId: row.id, from: state.parentId, to: difference.machineId, fromHash: source.hash, toHash: target.hash, mode: difference.fix };
+};
+
+export const bundleFix = (state: Pick<State, 'parentId'>, bundle: Bundle, machineId: string): { fix: Fix; items: ApplyItem[] } | undefined => {
+  const fixes = new Set(bundle.rows.map((row) => diffOf(row, machineId)?.fix));
+  const fix = fixes.size === 1 ? [...fixes][0] : undefined;
+  if (fix === undefined) return undefined;
+  const items = perRow(bundle, machineId, (row, difference) => fixItem(state, row, difference));
+  return items.length === bundle.rows.length ? { fix, items } : undefined;
+};
 
 export const parentDefault = (state: State, row: Row, machineId: string): string | undefined => {
   if (state.parentId === undefined || !row.values[state.parentId] || !row.values[machineId]) return undefined;
@@ -191,14 +207,23 @@ const SIGNAL_NOTICE: Record<Signal, { tone: NoticeText['tone']; title: (machine:
   reload: { tone: 'info', title: (machine) => `Saved on ${machine}. Open windows there show it after a reload.` },
 };
 
+const RESET_WINDOWS: Record<Signal, string> = {
+  seen: 'Open windows there updated.',
+  notSeen: "Its open windows didn't get the signal. Reload them there.",
+  unknown: "Couldn't check its open windows; reload them if the change doesn't show.",
+  reload: 'Open windows there show it after a reload.',
+};
+
 export const applyNotices = (report: ApplyReport, state: Pick<State, 'machines' | 'rows'>): NoticeText[] => {
+  const resets = new Set(report.sent.filter((item) => item.mode === 'reset').map((item) => `${item.rowId}\n${item.to}`));
   const groupOf = new Map(state.rows.map((row) => [row.id, row.group ?? row.id]));
   const names = new Map(state.machines.map((machine) => [machine.id, machine.name]));
   const nameOf = (id: string): string => names.get(id) ?? 'a removed machine';
-  const merged = new Map<string, { kind: Kind; ids: string[]; to: string; text?: string; signal: Signal }>();
+  const merged = new Map<string, { kind: Kind; ids: string[]; to: string; text?: string; signal: Signal; reset: boolean }>();
   const put = (kind: Kind, item: { rowId: string; to: string }, text?: string, signal: Signal = 'unknown'): void => {
-    const key = [kind, groupOf.get(item.rowId) ?? item.rowId, item.to, text ?? '', signal].join('\n');
-    const entry = merged.get(key) ?? { kind, ids: [], to: item.to, signal, ...(text ? { text } : {}) };
+    const reset = resets.has(`${item.rowId}\n${item.to}`);
+    const key = [kind, groupOf.get(item.rowId) ?? item.rowId, item.to, text ?? '', signal, reset].join('\n');
+    const entry = merged.get(key) ?? { kind, ids: [], to: item.to, signal, reset, ...(text ? { text } : {}) };
     entry.ids.push(item.rowId);
     merged.set(key, entry);
   };
@@ -212,11 +237,11 @@ export const applyNotices = (report: ApplyReport, state: Pick<State, 'machines' 
   for (const item of report.unknown) put('unknown', item);
   for (const item of report.unsent) put('unsent', item);
   const groups = new Map<Kind, { text: string; to: string }[]>();
-  const copied = new Map<string, { signal: Signal; to: string; names: string[]; ids: string[] }>();
-  for (const { kind, ids, to, text, signal } of merged.values()) {
+  const copied = new Map<string, { signal: Signal; to: string; names: string[]; ids: string[]; reset: boolean }>();
+  for (const { kind, ids, to, text, signal, reset } of merged.values()) {
     if (kind === 'applied') {
-      const key = `${signal}\n${to}`;
-      const entry = copied.get(key) ?? { signal, to, names: [], ids: [] };
+      const key = `${signal}\n${to}\n${reset}`;
+      const entry = copied.get(key) ?? { signal, to, names: [], ids: [], reset };
       entry.names.push(rowsName(ids.map((id) => ({ id, view: viewOf(id) }))));
       entry.ids.push(...ids);
       copied.set(key, entry);
@@ -229,6 +254,10 @@ export const applyNotices = (report: ApplyReport, state: Pick<State, 'machines' 
   const copiedNotices = SIGNALS.flatMap((signal) => [...copied.values()].filter((entry) => entry.signal === signal).map((entry): NoticeText => {
     const list = entry.names.slice(0, LISTED);
     if (entry.names.length > LISTED) list.push(`and ${entry.names.length - LISTED} more`);
+    if (entry.reset) {
+      const what = entry.names.length === 1 ? entry.names[0]! : count(entry.names.length, 'setting');
+      return { tone: SIGNAL_NOTICE[signal].tone, title: `Reset ${what} to OpenChamber's default on ${nameOf(entry.to)}.`, body: [entry.names.length > 1 ? closed(list.join('; ')) : '', RESET_WINDOWS[signal]].filter(Boolean).join(' ') };
+    }
     const windows = signal === 'reload' ? '' : windowsOf(entry.ids);
     return { tone: SIGNAL_NOTICE[signal].tone, title: SIGNAL_NOTICE[signal].title(`${nameOf(entry.to)}${windows ? ` (${windows})` : ''}`), body: closed(list.join('; ')) };
   }));

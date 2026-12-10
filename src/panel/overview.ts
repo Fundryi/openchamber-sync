@@ -6,13 +6,14 @@ import type { Scope } from './dom.ts';
 import type { Result } from './client.ts';
 import { renderMachineList, THIS_BADGE } from './machines.ts';
 import { checkNow, currentTab, renderTab, renderTabBar, tabHeadline } from './tabs.ts';
-import { bundleApply, bundleNew, bundleTake, cardOrder, columns, copyText, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
+import { bundleApply, bundleFix, bundleNew, bundleTake, cardOrder, columns, copyText, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
 import type { Bundle, Line } from './model.ts';
 import type { App, ApplyItem, Difference, Machine, Row, State } from './types.ts';
-import { closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord, MACHINE_NOTE } from './words.ts';
+import { closed, count, describe, FORCE_CONFIRM, RESET_LABEL, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord, MACHINE_NOTE } from './words.ts';
 
 const selected = new Set<string>();
 const more = new Set<string>();
+const forcing = new Set<string>();
 const full = new Set<string>();
 const ui: { showAll: boolean; machine?: string; quiet: boolean } = { showAll: false, quiet: false };
 
@@ -45,6 +46,7 @@ const changedText = (difference: Difference): string | undefined => {
 
 const reasonOf = (state: State, row: Row, difference: Difference): { tone: 'error' | 'warning' | 'muted'; text: string } | undefined => {
   if (difference.state === 'blocked') {
+    if (difference.fix === 'reset') return { tone: 'muted', text: `${parentName(state)} uses OpenChamber's default here.` };
     const unset = parentDefault(state, row, difference.machineId);
     return unset ? { tone: 'muted', text: unset } : { tone: 'error', text: closed(`Cannot be copied here: ${plainText(difference.reason, 'the value cannot be used on this machine', state.machines.map((machine) => machine.name))}`) };
   }
@@ -91,6 +93,31 @@ const keepDifferent = (app: App, bundle: Bundle, machine: Machine, on: boolean):
     : { tone: 'info', title: `${rowsName(bundle.rows)} follows the parent again on ${machine.name}`, body: 'If it still differs, it is counted again.' });
 };
 
+const forceConfirm = (parent: Node, scope: Scope, state: State, bundle: Bundle, machine: Machine, difference: Difference, app: App): void => {
+  const key = `${bundle.key}\n${machine.id}`;
+  const fix = bundleFix(state, bundle, machine.id);
+  if (fix?.fix !== 'force') return;
+  const block = box(parent, 'ss-confirm');
+  block.dataset.focus = `force|${key}`;
+  note(block, 'info', FORCE_CONFIRM(plainText(difference.reason, 'The value cannot be used there', state.machines.map((entry) => entry.name)), machine.name));
+  const answer = box(block, 'ss-actions');
+  scope.hold(mountButton(answer, {
+    label: 'Yes, copy anyway',
+    onClick: () => {
+      forcing.delete(key);
+      void app.apply(fix.items);
+    },
+  }));
+  scope.hold(mountButton(answer, {
+    label: 'Cancel',
+    variant: 'ghost',
+    onClick: () => {
+      forcing.delete(key);
+      app.redraw();
+    },
+  }));
+};
+
 const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machine: Machine, difference: Difference, app: App, compact: boolean): void => {
   if (difference.state === 'notFollowed') return;
   const wrap = box(parent, compact ? 'ss-cell-actions' : 'ss-actions');
@@ -112,6 +139,23 @@ const actions = (parent: Node, scope: Scope, state: State, bundle: Bundle, machi
     named(wrap, text);
   }
   const key = `${bundle.key}\n${machine.id}`;
+  const fix = difference.state === 'blocked' ? bundleFix(state, bundle, machine.id) : undefined;
+  if (fix && state.parentId !== undefined) {
+    if (fix.fix === 'reset') {
+      scope.hold(mountButton(wrap, { label: RESET_LABEL(machine.name), size, onClick: () => void app.apply(fix.items) }));
+    } else if (!forcing.has(key)) {
+      const text = copyText(state, order, state.parentId, machine.id, 'Copy');
+      scope.hold(mountButton(wrap, {
+        label: `${text.label} anyway`,
+        size,
+        onClick: () => {
+          forcing.add(key);
+          app.redraw();
+        },
+      }));
+      wrap.lastElementChild?.setAttribute('aria-label', `Copy ${rowsName(bundle.rows)} from ${parentName(state)} to ${machine.name} anyway`);
+    } else if (!compact) forceConfirm(parent, scope, state, bundle, machine, difference, app);
+  }
   const extra = compact ? h('div', 'ss-more') : wrap;
   if (compact) {
     scope.hold(mountButton(wrap, {
@@ -414,6 +458,13 @@ const table = (root: HTMLElement, scope: Scope, state: State, app: App): void =>
       actions(td, scope, state, bundle, machine, difference, app, true);
     }
 
+    for (const machine of machines) {
+      const difference = machine.id === state.parentId ? undefined : diffOf(row, machine.id);
+      if (!difference || !forcing.has(`${bundle.key}\n${machine.id}`)) continue;
+      const confirm = add(add(body, h('tr', 'ss-detail')), h('td'));
+      confirm.colSpan = machines.length + 1;
+      forceConfirm(confirm, scope, state, bundle, machine, difference, app);
+    }
     if (expandable && full.has(bundle.key)) {
       const detail = add(add(body, h('tr', 'ss-detail')), h('td'));
       detail.colSpan = machines.length + 1;
