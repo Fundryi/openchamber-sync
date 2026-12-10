@@ -1,6 +1,6 @@
 import type { UnitValue } from '../shared/types.ts';
 import { validateUnit } from '../shared/validate.ts';
-import { cellOf, hasDefault, hashOf, ROW_BY_ID, sameValue, slotUnitOf, targetSlots, unresettable, withDefaults } from './differences.ts';
+import { cellOf, hashOf, parentDefaults, parentViewOf, ROW_BY_ID, sameValue, slotUnitOf, targetSlots, unresettable, withActiveTheme, withDefaults } from './differences.ts';
 import type { MainWindow, RowDef, Values, View } from './differences.ts';
 import type { Availability } from './availability.ts';
 import type { Signal } from './signal.ts';
@@ -80,6 +80,7 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
       const fromCell = cellOf(row, source.rows, mainOf(item.from));
       const toCell = cellOf(row, target.rows, mainOf(to));
       const fromValue = fromCell.value;
+      const defaultOf = parentDefaults(source.rows, parentViewOf(row, mainOf(item.from)));
       const slots = targetSlots(row, toCell);
       if (fromCell.hash !== item.fromHash || toCell.hash !== item.toHash) {
         settle(index, 'stale', STALE_TEXT);
@@ -93,7 +94,7 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
           settle(index, 'failed', `${toName} does not differ from ${fromName} by OpenChamber's default here, so there is nothing to reset.`);
           continue;
         }
-        const unknown = unclearable.filter((key) => !hasDefault(key));
+        const unknown = unclearable.filter((key) => defaultOf(key) === undefined);
         if (unknown.length > 0) {
           settle(index, 'failed', `Settings Sync does not know OpenChamber's default for ${unknown.join(', ')}, so it cannot reset it on ${toName}.`);
           continue;
@@ -106,7 +107,7 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
         continue;
       }
       const used = item.mode === 'reset' ? slots.filter((slot) => unresettable(row, fromValue, slot.value).length > 0) : slots;
-      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: item.mode === 'reset' ? withDefaults(row, fromValue, slot.value) : fromValue }));
+      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: withActiveTheme(row, item.mode === 'reset' ? withDefaults(row, fromValue, slot.value, defaultOf) : fromValue, slot.value) }));
       if (planned.some((slot) => slot.next === null)) {
         settle(index, 'failed', `Settings Sync cannot reset this setting on ${toName}.`);
         continue;
@@ -162,7 +163,8 @@ export const applyItems = async (items: readonly ApplyItem[], deps: ApplyDeps): 
         settle(index, 'failed', 'This setting is already part of this copy in another row.');
         continue;
       }
-      const writes = slots.map((slot) => ({ slot, value: item.mode === 'reset' ? withDefaults(row, fromCell.value, slot.value)! : fromCell.value! }));
+      const defaultsThen = parentDefaults(source.rows, parentViewOf(row, mainOf(item.from)));
+      const writes = slots.map((slot) => ({ slot, value: withActiveTheme(row, item.mode === 'reset' ? withDefaults(row, fromCell.value, slot.value, defaultsThen) : fromCell.value, slot.value)! }));
       for (const { slot, value } of writes) payload.push({ rowId: slot.rowId, value, expectHash: hashOf(slot.value) });
       const forced = forcedOf.get(index);
       pending.set(index, writes.map(({ slot, value }) => ({ rowId: slot.rowId, from: item.from, to, expected: value, ...(item.mode ? { mode: item.mode } : {}), ...(forced === undefined ? {} : { reason: forced }) })));

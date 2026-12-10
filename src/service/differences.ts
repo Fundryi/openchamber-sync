@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CATALOG } from '../shared/catalog.ts';
-import { DEFAULTS } from '../shared/defaults.ts';
+import { DEFAULTS, SIBLING_DEFAULTS } from '../shared/defaults.ts';
 import { canonical, keysOf, slotOf, unitEquals, unitsOf } from '../shared/types.ts';
 import type { CatalogEntry, CategoryId, Json, UnitId, UnitValue } from '../shared/types.ts';
 
@@ -126,23 +126,42 @@ export const rowValue = (row: Pick<RowDef, 'keys'>, doc: Readonly<Record<string,
 export const sameValue = (row: Pick<RowDef, 'entries'>, a: UnitValue | null, b: UnitValue | null): boolean => unitEquals(row.entries, a ?? {}, b ?? {});
 
 export const unresettable = (row: Pick<RowDef, 'keys'>, from: UnitValue | null, to: UnitValue | null): string[] =>
-  row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && (from === null || CATALOG[key]!.clearWith === undefined));
+  row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && CATALOG[key]!.compare !== false && (from === null || CATALOG[key]!.clearWith === undefined));
 
-export const hasDefault = (key: string): boolean => Object.hasOwn(DEFAULTS, key);
+export type DefaultOf = (key: string) => Json | undefined;
 
-export const withDefaults = (row: Pick<RowDef, 'keys'>, parent: UnitValue | null, target: UnitValue | null): UnitValue | null => {
+export const staticDefault: DefaultOf = (key) => (Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key] : undefined);
+
+export const parentDefaults = (parentValues: Readonly<Values> | undefined, view: View | MainWindow): DefaultOf => (key) => {
+  const rule = SIBLING_DEFAULTS[key];
+  if (!rule) return staticDefault(key);
+  const sibling = CATALOG[rule.sibling];
+  const unit = sibling?.perSurface ? `${rule.sibling}@${view}` : rule.sibling;
+  return parentValues?.[unit]?.[rule.sibling] === true ? rule.whenTrue : rule.otherwise;
+};
+
+export const parentViewOf = (row: Pick<RowDef, 'view'>, parentMain: MainWindow): View | MainWindow => (row.view === 'computer' || row.view === 'all' ? parentMain : row.view);
+
+export const withDefaults = (row: Pick<RowDef, 'keys'>, parent: UnitValue | null, target: UnitValue | null, defaultOf: DefaultOf = staticDefault): UnitValue | null => {
   const filled: UnitValue = { ...(parent ?? {}) };
   for (const key of row.keys) {
-    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || !hasDefault(key)) continue;
-    filled[key] = DEFAULTS[key]!;
+    const value = defaultOf(key);
+    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || value === undefined) continue;
+    filled[key] = value;
   }
   return Object.keys(filled).length === 0 ? null : filled;
 };
 
-export const sameAsParent = (row: Pick<RowDef, 'keys' | 'entries'>, parent: UnitValue | null, target: UnitValue | null): boolean =>
-  sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target), target);
+export const withActiveTheme = (row: Pick<RowDef, 'keys'>, value: UnitValue | null, target: UnitValue | null): UnitValue | null => {
+  if (value === null || !row.keys.includes('themeId') || Object.hasOwn(value, 'themeId') || target === null || typeof target.themeId !== 'string') return value;
+  const active = target.themeId === target.darkThemeId ? value.darkThemeId : target.themeId === target.lightThemeId ? value.lightThemeId : undefined;
+  return typeof active === 'string' ? { ...value, themeId: active } : value;
+};
 
-const stateOf = (input: DiffInput, machineId: string, row: RowDef, mine: Cell, parentValue: UnitValue | null): { state: DiffState; reason?: string; fix?: Fix } => {
+export const sameAsParent = (row: Pick<RowDef, 'keys' | 'entries'>, parent: UnitValue | null, target: UnitValue | null, defaultOf: DefaultOf = staticDefault): boolean =>
+  sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target, defaultOf), target);
+
+const stateOf = (input: DiffInput, machineId: string, row: RowDef, mine: Cell, parentValue: UnitValue | null, defaultOf: DefaultOf): { state: DiffState; reason?: string; fix?: Fix } => {
   const key = pairKey(machineId, row.id);
   const follow = input.follow[machineId];
   if (follow && follow.categories[row.category] === false) return { state: 'notFollowed' };
@@ -153,7 +172,7 @@ const stateOf = (input: DiffInput, machineId: string, row: RowDef, mine: Cell, p
   const reason = input.blocked[key];
   if (reason !== undefined) return { state: 'blocked', reason, ...(defaults.length === 0 && parentValue !== null ? { fix: 'force' as const } : {}) };
   if (defaults.length > 0) {
-    const known = defaults.every(hasDefault);
+    const known = defaults.every((name) => defaultOf(name) !== undefined);
     const used = `${defaults.join(', ')} ${defaults.length === 1 ? 'uses' : 'use'} OpenChamber's default on the parent.`;
     return known ? { state: 'blocked', reason: used, fix: 'reset' } : { state: 'blocked', reason: `${used} Settings Sync does not know that default, so it cannot reset it.` };
   }
@@ -218,7 +237,8 @@ export const computeDifferences = (input: DiffInput): DiffOutput => {
       for (const id of online) {
         if (id === input.parentId) continue;
         const mine = values[id]!;
-        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value))) continue;
+        const defaultOf = parentDefaults(parentValues, parentViewOf(def, mainOf(input.parentId)));
+        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value, defaultOf))) continue;
         const key = pairKey(id, def.id);
         const known = input.firstSeen[key];
         let seen: FirstSeen;
@@ -233,7 +253,7 @@ export const computeDifferences = (input: DiffInput): DiffOutput => {
           seen = { since: input.now, changedOn, parentHash: parent.hash, machineHash: mine.hash };
         }
         firstSeen[key] = seen;
-        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value);
+        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value, defaultOf);
         differences.push({ machineId: id, state, ...(reason === undefined ? {} : { reason }), ...(fix === undefined ? {} : { fix }), since: seen.since, changedOn: seen.changedOn });
       }
     }

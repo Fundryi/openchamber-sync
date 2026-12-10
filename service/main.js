@@ -1407,6 +1407,9 @@ var DEFAULTS = {
   workStatusPanelEnabled: true,
   worktreeArchiveOnDoneEnabled: false
 };
+var SIBLING_DEFAULTS = {
+  chatWidth: { sibling: "wideChatLayoutEnabled", whenTrue: "wider", otherwise: "default" }
+};
 
 // src/service/differences.ts
 var SHOWN_VIEWS = ["desktop", "web", "mobile"];
@@ -1460,19 +1463,35 @@ var isKept = (row, kept) => {
   return (row.view === "desktop" || row.view === "web") && kept.includes(computerIdOf(row.id));
 };
 var sameValue = (row, a, b) => unitEquals(row.entries, a ?? {}, b ?? {});
-var unresettable = (row, from, to) => row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && (from === null || CATALOG[key].clearWith === undefined));
-var hasDefault = (key) => Object.hasOwn(DEFAULTS, key);
-var withDefaults = (row, parent, target) => {
+var unresettable = (row, from, to) => row.keys.filter((key) => (from === null || !Object.hasOwn(from, key)) && to !== null && Object.hasOwn(to, key) && CATALOG[key].compare !== false && (from === null || CATALOG[key].clearWith === undefined));
+var staticDefault = (key) => Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key] : undefined;
+var parentDefaults = (parentValues, view) => (key) => {
+  const rule = SIBLING_DEFAULTS[key];
+  if (!rule)
+    return staticDefault(key);
+  const sibling = CATALOG[rule.sibling];
+  const unit = sibling?.perSurface ? `${rule.sibling}@${view}` : rule.sibling;
+  return parentValues?.[unit]?.[rule.sibling] === true ? rule.whenTrue : rule.otherwise;
+};
+var parentViewOf = (row, parentMain) => row.view === "computer" || row.view === "all" ? parentMain : row.view;
+var withDefaults = (row, parent, target, defaultOf = staticDefault) => {
   const filled = { ...parent ?? {} };
   for (const key of row.keys) {
-    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || !hasDefault(key))
+    const value = defaultOf(key);
+    if (Object.hasOwn(filled, key) || target === null || !Object.hasOwn(target, key) || value === undefined)
       continue;
-    filled[key] = DEFAULTS[key];
+    filled[key] = value;
   }
   return Object.keys(filled).length === 0 ? null : filled;
 };
-var sameAsParent = (row, parent, target) => sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target), target);
-var stateOf = (input, machineId, row, mine, parentValue) => {
+var withActiveTheme = (row, value, target) => {
+  if (value === null || !row.keys.includes("themeId") || Object.hasOwn(value, "themeId") || target === null || typeof target.themeId !== "string")
+    return value;
+  const active = target.themeId === target.darkThemeId ? value.darkThemeId : target.themeId === target.lightThemeId ? value.lightThemeId : undefined;
+  return typeof active === "string" ? { ...value, themeId: active } : value;
+};
+var sameAsParent = (row, parent, target, defaultOf = staticDefault) => sameValue(row, parent, target) || sameValue(row, withDefaults(row, parent, target, defaultOf), target);
+var stateOf = (input, machineId, row, mine, parentValue, defaultOf) => {
   const key = pairKey(machineId, row.id);
   const follow = input.follow[machineId];
   if (follow && follow.categories[row.category] === false)
@@ -1487,7 +1506,7 @@ var stateOf = (input, machineId, row, mine, parentValue) => {
   if (reason !== undefined)
     return { state: "blocked", reason, ...defaults.length === 0 && parentValue !== null ? { fix: "force" } : {} };
   if (defaults.length > 0) {
-    const known = defaults.every(hasDefault);
+    const known = defaults.every((name) => defaultOf(name) !== undefined);
     const used = `${defaults.join(", ")} ${defaults.length === 1 ? "uses" : "use"} OpenChamber's default on the parent.`;
     return known ? { state: "blocked", reason: used, fix: "reset" } : { state: "blocked", reason: `${used} Settings Sync does not know that default, so it cannot reset it.` };
   }
@@ -1553,7 +1572,8 @@ var computeDifferences = (input) => {
         if (id === input.parentId)
           continue;
         const mine = values[id];
-        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value)))
+        const defaultOf = parentDefaults(parentValues, parentViewOf(def, mainOf(input.parentId)));
+        if (targetSlots(def, mine).every((slot) => sameAsParent(def, parent.value, slot.value, defaultOf)))
           continue;
         const key = pairKey(id, def.id);
         const known = input.firstSeen[key];
@@ -1569,7 +1589,7 @@ var computeDifferences = (input) => {
           seen = { since: input.now, changedOn, parentHash: parent.hash, machineHash: mine.hash };
         }
         firstSeen[key] = seen;
-        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value);
+        const { state, reason, fix } = stateOf(input, id, def, mine, parent.value, defaultOf);
         differences.push({ machineId: id, state, ...reason === undefined ? {} : { reason }, ...fix === undefined ? {} : { fix }, since: seen.since, changedOn: seen.changedOn });
       }
     }
@@ -1638,6 +1658,7 @@ var applyItems = async (items, deps) => {
       const fromCell = cellOf(row, source.rows, mainOf(item.from));
       const toCell = cellOf(row, target.rows, mainOf(to));
       const fromValue = fromCell.value;
+      const defaultOf = parentDefaults(source.rows, parentViewOf(row, mainOf(item.from)));
       const slots = targetSlots(row, toCell);
       if (fromCell.hash !== item.fromHash || toCell.hash !== item.toHash) {
         settle(index, "stale", STALE_TEXT);
@@ -1651,7 +1672,7 @@ var applyItems = async (items, deps) => {
           settle(index, "failed", `${toName} does not differ from ${fromName} by OpenChamber's default here, so there is nothing to reset.`);
           continue;
         }
-        const unknown = unclearable.filter((key) => !hasDefault(key));
+        const unknown = unclearable.filter((key) => defaultOf(key) === undefined);
         if (unknown.length > 0) {
           settle(index, "failed", `Settings Sync does not know OpenChamber's default for ${unknown.join(", ")}, so it cannot reset it on ${toName}.`);
           continue;
@@ -1664,7 +1685,7 @@ var applyItems = async (items, deps) => {
         continue;
       }
       const used = item.mode === "reset" ? slots.filter((slot) => unresettable(row, fromValue, slot.value).length > 0) : slots;
-      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: item.mode === "reset" ? withDefaults(row, fromValue, slot.value) : fromValue }));
+      const planned = used.map((slot) => ({ rowId: slot.rowId, value: slot.value, next: withActiveTheme(row, item.mode === "reset" ? withDefaults(row, fromValue, slot.value, defaultOf) : fromValue, slot.value) }));
       if (planned.some((slot) => slot.next === null)) {
         settle(index, "failed", `Settings Sync cannot reset this setting on ${toName}.`);
         continue;
@@ -1720,7 +1741,8 @@ var applyItems = async (items, deps) => {
         settle(index, "failed", "This setting is already part of this copy in another row.");
         continue;
       }
-      const writes = slots.map((slot) => ({ slot, value: item.mode === "reset" ? withDefaults(row, fromCell.value, slot.value) : fromCell.value }));
+      const defaultsThen = parentDefaults(source.rows, parentViewOf(row, mainOf(item.from)));
+      const writes = slots.map((slot) => ({ slot, value: withActiveTheme(row, item.mode === "reset" ? withDefaults(row, fromCell.value, slot.value, defaultsThen) : fromCell.value, slot.value) }));
       for (const { slot, value } of writes)
         payload.push({ rowId: slot.rowId, value, expectHash: hashOf(slot.value) });
       const forced = forcedOf.get(index);
@@ -4952,7 +4974,8 @@ var createControl = (deps) => {
         const parentValue = cellOf(row, parentValues, mainWindowOf(parentId)).value;
         if (parentValue === null)
           return [];
-        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value));
+        const defaultOf = parentDefaults(parentValues, parentViewOf(row, mainWindowOf(parentId)));
+        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value, defaultOf));
         return differs ? [{ row, parentValue }] : [];
       });
       if (needed.length === 0)
@@ -8042,7 +8065,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.11.0",
+  version: "0.11.1",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",

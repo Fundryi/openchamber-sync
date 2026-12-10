@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { CATALOG, NEVER_SYNC } from '../src/shared/catalog.ts';
-import { DEFAULT_SOURCES, DEFAULTS } from '../src/shared/defaults.ts';
+import { DEFAULT_SOURCES, DEFAULTS, SIBLING_DEFAULT_SOURCES, SIBLING_DEFAULTS } from '../src/shared/defaults.ts';
 import { validateUnit } from '../src/shared/validate.ts';
 
 const registryPath = 'node_modules/@openchamber/web/build/server/lib/settings/settings-registry.json';
@@ -29,8 +29,15 @@ for (const [key, value] of Object.entries(DEFAULTS)) {
   else if (!validateUnit(entry.group ?? (entry.perSurface ? `${key}@desktop` : key), { [key]: value }).ok) problems.push(`${key}: its default does not pass the catalog's own check`);
   if (!DEFAULT_SOURCES[key]) problems.push(`${key}: has a default without a source`);
 }
+for (const [key, rule] of Object.entries(SIBLING_DEFAULTS)) {
+  const entry = CATALOG[key];
+  if (!entry || !CATALOG[rule.sibling]) problems.push(`${key}: its default or its sibling ${rule.sibling} is not in the catalog`);
+  else if (![rule.whenTrue, rule.otherwise].every((value) => validateUnit(entry.perSurface ? `${key}@desktop` : key, { [key]: value }).ok)) problems.push(`${key}: a sibling default does not pass the catalog's own check`);
+  if (!SIBLING_DEFAULT_SOURCES[key]) problems.push(`${key}: has a sibling default without a source`);
+  if (Object.hasOwn(DEFAULTS, key)) problems.push(`${key}: has both a fixed and a sibling default`);
+}
 if (problems.length > 0) {
   console.error(`Catalog does not match @openchamber/web ${version}:\n${problems.join('\n')}`);
   process.exit(1);
 }
-console.log(`Catalog matches @openchamber/web ${version}: ${Object.keys(CATALOG).length} synced, ${NEVER_SYNC.length} never, ${Object.keys(DEFAULTS).length} with a proven default.`);
+console.log(`Catalog matches @openchamber/web ${version}: ${Object.keys(CATALOG).length} synced, ${NEVER_SYNC.length} never, ${Object.keys(DEFAULTS).length} with a proven default, ${Object.keys(SIBLING_DEFAULTS).length} following a sibling.`);

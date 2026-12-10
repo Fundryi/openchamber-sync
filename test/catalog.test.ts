@@ -4,7 +4,7 @@ import { CATALOG, GROUPS, NEVER_SYNC } from '../src/shared/catalog.ts';
 import { canonical, keysOf, slotOf, unitEquals, unitsOf } from '../src/shared/types.ts';
 import type { CategoryId } from '../src/shared/types.ts';
 import { validateUnit } from '../src/shared/validate.ts';
-import { DEFAULT_SOURCES, DEFAULTS } from '../src/shared/defaults.ts';
+import { DEFAULT_SOURCES, DEFAULTS, SIBLING_DEFAULT_SOURCES, SIBLING_DEFAULTS } from '../src/shared/defaults.ts';
 
 const PER_SURFACE = 'fontSize chatFontSize terminalFontSize editorFontSize padding cornerRadius chatWidth wideChatLayoutEnabled streamingAutoFollowEnabled stickyUserHeader promptNavigatorEnabled sidebarViewMode sidebarListSessionGrouping sidebarGrouping sidebarKeepWorkInPlace sidebarKeepPinnedInPlace sidebarShowChatsSection sidebarShowWorkSection sidebarShowPinnedSection sidebarDetailedZoneRows sidebarShowSubagentSessions sidebarHiddenSections useSystemTheme lightThemeId darkThemeId themeId'.split(' ');
 
@@ -202,6 +202,12 @@ test('every proven default belongs to a synced key, passes that key\'s own check
     assert.equal(entry.group, undefined, key);
   }
   assert.deepEqual([DEFAULTS.fontSize, DEFAULTS.chatFontSize, DEFAULTS.sidebarKeepWorkInPlace, DEFAULTS.sidebarShowWorkSection], [100, 100, false, true]);
+  for (const [key, rule] of Object.entries(SIBLING_DEFAULTS)) {
+    assert.ok(!Object.hasOwn(DEFAULTS, key), key);
+    assert.ok(CATALOG[rule.sibling] && CATALOG[rule.sibling]!.perSurface === CATALOG[key]!.perSurface, key);
+    for (const value of [rule.whenTrue, rule.otherwise]) assert.ok(validateUnit(`${key}@desktop`, { [key]: value }).ok, key);
+    assert.match(SIBLING_DEFAULT_SOURCES[key] ?? '', /parsers\.ts:\d+/, key);
+  }
   for (const unproven of ['enterToSend', 'messageSearchEnabled', 'permissionDefaultMode', 'agentScheduleToolEnabled', 'defaultModel', 'lightThemeId', 'locale', 'sidebarDetailedZoneRows', 'sidebarGrouping']) assert.ok(!Object.hasOwn(DEFAULTS, unproven), unproven);
 });
 

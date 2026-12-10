@@ -162,6 +162,17 @@ test('differences carry state, since and changedOn, and only counted states coun
     blocked: { [`${M}|defaultModel`]: 'model "a/c" is not available on Laptop' },
   }));
   assert.deepEqual(both.rows.find((item) => item.id === 'defaultModel')!.differences.map(({ fix }) => fix ?? null), [null]);
+
+  const hidden = computeDifferences(diffInput({
+    values: {
+      [P]: valuesWith({ 'theme@web': { lightThemeId: 'openchamber-light', darkThemeId: 'openchamber-dark' }, 'wideChatLayoutEnabled@desktop': { wideChatLayoutEnabled: true } }),
+      [M]: valuesWith({ 'theme@web': { lightThemeId: 'onedarkpro-light', darkThemeId: 'jetbrains-dark', themeId: 'jetbrains-dark' }, 'chatWidth@desktop': { chatWidth: 'wider' }, 'chatWidth@web': { chatWidth: 'wider' } }),
+    },
+  }));
+  const hiddenOf = (id: string) => hidden.rows.find((item) => item.id === id)!.differences.map(({ state, fix }) => `${state}${fix ? ` ${fix}` : ''}`);
+  assert.deepEqual(hiddenOf('theme@web'), ['differs']);
+  assert.deepEqual(hiddenOf('chatWidth@desktop'), []);
+  assert.deepEqual(hiddenOf('chatWidth@web'), ['blocked reset']);
 });
 
 test('views of one setting with equal values and equal difference states share a group, and counts take each group once', () => {
@@ -469,6 +480,21 @@ test('reset writes the proven default through the stale check, force skips only 
   assert.equal(staleForce.results[0]!.result, 'stale');
   const normal = await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'gone/model' })], world.deps);
   assert.equal(normal.results[0]!.result, 'applied');
+  const theme = applyWorld({
+    [P]: { 'theme@web': { lightThemeId: 'openchamber-light', darkThemeId: 'openchamber-dark' }, 'wideChatLayoutEnabled@desktop': { wideChatLayoutEnabled: true } },
+    [M]: { 'theme@web': { lightThemeId: 'onedarkpro-light', darkThemeId: 'jetbrains-dark', themeId: 'jetbrains-dark' }, 'chatWidth@desktop': { chatWidth: 'full' }, 'chatWidth@web': { chatWidth: 'wider' } },
+  });
+  const copied = await applyItems([
+    item('theme@web', { lightThemeId: 'openchamber-light', darkThemeId: 'openchamber-dark' }, { lightThemeId: 'onedarkpro-light', darkThemeId: 'jetbrains-dark', themeId: 'jetbrains-dark' }),
+    item('chatWidth@desktop', null, { chatWidth: 'full' }, { mode: 'reset' }),
+    item('chatWidth@web', null, { chatWidth: 'wider' }, { mode: 'reset' }),
+  ], theme.deps);
+  assert.deepEqual(copied.results.map((result) => result.result), ['applied', 'applied', 'applied']);
+  assert.deepEqual(theme.writes[0]!.items.map((entry) => [entry.rowId, entry.value]), [
+    ['theme@web', { lightThemeId: 'openchamber-light', darkThemeId: 'openchamber-dark', themeId: 'openchamber-dark' }],
+    ['chatWidth@desktop', { chatWidth: 'wider' }],
+    ['chatWidth@web', { chatWidth: 'default' }],
+  ]);
   const plain = applyWorld({ [P]: { defaultModel: { defaultModel: 'gone/model' } }, [M]: { defaultModel: { defaultModel: 'a/c' } } });
   assert.equal((await applyItems([item('defaultModel', { defaultModel: 'gone/model' }, { defaultModel: 'a/c' })], plain.deps)).results[0]!.result, 'blocked');
   assert.equal(plain.writes.length, 0);

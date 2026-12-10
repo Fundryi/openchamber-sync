@@ -251,3 +251,14 @@ export const DEFAULT_SOURCES: Readonly<Record<string, string>> = {
   workStatusPanelEnabled: 'packages/ui/src/lib/settings/registry.ts:369; packages/ui/src/stores/ui/initialState.ts:280',
   worktreeArchiveOnDoneEnabled: 'packages/ui/src/lib/settings/registry.ts:303; packages/ui/src/stores/ui/initialState.ts:361',
 };
+
+export interface SiblingDefault { sibling: string; whenTrue: Json; otherwise: Json }
+
+export const SIBLING_DEFAULTS: Readonly<Record<string, SiblingDefault>> = {
+  chatWidth: { sibling: 'wideChatLayoutEnabled', whenTrue: 'wider', otherwise: 'default' },
+};
+
+export const SIBLING_DEFAULT_SOURCES: Readonly<Record<string, string>> = {
+  chatWidth: 'packages/ui/src/lib/settings/parsers.ts:410-417; packages/ui/src/stores/ui/persistence.ts:69-72; packages/ui/src/stores/ui/initialState.ts:474',
+};
+

@@ -5,7 +5,7 @@ import type { ApplyItem, ApplyResult, MachineRows, RowWriteResult, WriteItem, Wr
 import { LOCAL_KEY } from './app-connections.ts';
 import type { AppConnection } from './app-connections.ts';
 import type { AvailabilityChecker } from './availability.ts';
-import { CATEGORY_IDS, cellOf, computeDifferences, computerIdOf, defaultCategories, displayDefs, hashOf, isKept, pairKey, ROW_BY_ID, ROW_DEFS, sameAsParent, sameValue, slotUnitOf, targetSlots } from './differences.ts';
+import { CATEGORY_IDS, cellOf, computeDifferences, computerIdOf, defaultCategories, displayDefs, hashOf, isKept, pairKey, parentDefaults, parentViewOf, ROW_BY_ID, ROW_DEFS, sameAsParent, sameValue, slotUnitOf, targetSlots } from './differences.ts';
 import type { Follow, MainWindow, Row, Values } from './differences.ts';
 import { machineText } from './names.ts';
 import { parsePairingLink, redeemPairing, TransportError } from './pairing.ts';
@@ -497,7 +497,8 @@ export const createControl = (deps: ControlDeps) => {
       const needed = defs.flatMap((row) => {
         const parentValue = cellOf(row, parentValues, mainWindowOf(parentId)).value;
         if (parentValue === null) return [];
-        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value));
+        const defaultOf = parentDefaults(parentValues, parentViewOf(row, mainWindowOf(parentId)));
+        const differs = targetSlots(row, cellOf(row, values, mainWindowOf(item.id))).some((slot) => !sameAsParent(row, parentValue, slot.value, defaultOf));
         return differs ? [{ row, parentValue }] : [];
       });
       if (needed.length === 0) continue;
