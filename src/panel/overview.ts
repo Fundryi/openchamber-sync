@@ -9,7 +9,7 @@ import { checkNow, currentTab, renderTab, renderTabBar, tabHeadline } from './ta
 import { bundleApply, bundleNew, bundleTake, cardOrder, columns, copyText, diffOf, linesOf, machineBundles, needsDecision, parentDefault, quietCounts, splitSlots, targets, valueAt, visibleBundles } from './model.ts';
 import type { Bundle, Line } from './model.ts';
 import type { App, ApplyItem, Difference, Machine, Row, State } from './types.ts';
-import { capital, closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord, MACHINE_NOTE } from './words.ts';
+import { closed, count, describe, machineProblem, NOT_READY, NOW_LABEL, PARENT_LABEL, plainText, SLOT_NOW, rowLabel, rowsName, STATE_BADGES, viewNote, statusWord, MACHINE_NOTE } from './words.ts';
 
 const selected = new Set<string>();
 const more = new Set<string>();

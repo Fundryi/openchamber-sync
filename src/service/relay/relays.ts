@@ -6,8 +6,8 @@ import type { Tunnel } from './tunnel.ts';
 export const RELAY_CONNECTING = 'RELAY_CONNECTING';
 export const RELAY_UNAVAILABLE = 'RELAY_UNAVAILABLE';
 export const RELAY_REFUSED = 'RELAY_REFUSED';
-export const RELAY_READY_MS = 6_000;
-export const RELAY_CONNECT_MS = 10_000;
+const RELAY_READY_MS = 6_000;
+const RELAY_CONNECT_MS = 10_000;
 const IDLE_MS = 2 * 60_000;
 const SWEEP_MS = 30_000;
 const REFUSED_MS = 60_000;
@@ -28,9 +28,6 @@ export interface RelaysOptions {
   fetch?: typeof fetch;
   open?: (info: RelayInfo) => Tunnel;
   readyMs?: number;
-  connectMs?: number;
-  idleMs?: number;
-  now?: () => number;
   log?: (message: string) => void;
 }
 
@@ -42,23 +39,20 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 export const createRelays = (options: RelaysOptions): Relays => {
   const direct = options.fetch ?? fetch;
-  const connectMs = options.connectMs ?? RELAY_CONNECT_MS;
-  const open = options.open ?? ((info: RelayInfo) => openTunnel(info, { appVersion: options.appVersion, helloMs: connectMs }));
+  const open = options.open ?? ((info: RelayInfo) => openTunnel(info, { appVersion: options.appVersion, helloMs: RELAY_CONNECT_MS }));
   const readyMs = options.readyMs ?? RELAY_READY_MS;
-  const idleMs = options.idleMs ?? IDLE_MS;
-  const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
   const infos = new Map<string, RelayInfo>();
   const live = new Map<string, Live>();
   const refusedUntil = new Map<string, number>();
   const listeners = new Set<(url: string) => void>();
-  const failed = new Map<string, number>();
+  const failed = new Set<string>();
   let sweeper: ReturnType<typeof setInterval> | undefined;
 
   const sweep = (): void => {
     for (const [host, entry] of live) {
       if (entry.tunnel.state === 'closed') forgetClosed(host, entry);
-      else if (entry.tunnel.active === 0 && now() - entry.usedAt > idleMs) {
+      else if (entry.tunnel.active === 0 && Date.now() - entry.usedAt > IDLE_MS) {
         entry.tunnel.close();
         live.delete(host);
       }
@@ -70,7 +64,7 @@ export const createRelays = (options: RelaysOptions): Relays => {
   };
 
   const forgetClosed = (host: string, entry: Live): void => {
-    if (entry.tunnel.closeCode !== undefined && TERMINAL.has(entry.tunnel.closeCode)) refusedUntil.set(host, now() + REFUSED_MS);
+    if (entry.tunnel.closeCode !== undefined && TERMINAL.has(entry.tunnel.closeCode)) refusedUntil.set(host, Date.now() + REFUSED_MS);
     live.delete(host);
   };
 
@@ -78,8 +72,8 @@ export const createRelays = (options: RelaysOptions): Relays => {
     const known = live.get(host);
     if (known && known.tunnel.state !== 'closed') return known;
     if (known) forgetClosed(host, known);
-    if ((refusedUntil.get(host) ?? 0) > now()) throw relayError(RELAY_REFUSED, 'The relay refused the connection for now.');
-    const entry: Live = { tunnel: open(info), usedAt: now(), waited: false };
+    if ((refusedUntil.get(host) ?? 0) > Date.now()) throw relayError(RELAY_REFUSED, 'The relay refused the connection for now.');
+    const entry: Live = { tunnel: open(info), usedAt: Date.now(), waited: false };
     live.set(host, entry);
     const announce = (): void => {
       if (!entry.waited) return;
@@ -97,7 +91,7 @@ export const createRelays = (options: RelaysOptions): Relays => {
       announce();
     }, (error: unknown) => {
       const before = failed.has(host);
-      failed.set(host, now());
+      failed.add(host);
       log(`relay connection: ${messageOf(error)}`);
       if (!before) announce();
       else entry.waited = false;
@@ -126,7 +120,7 @@ export const createRelays = (options: RelaysOptions): Relays => {
     const info = infos.get(url.hostname);
     if (!info) throw relayError('RELAY_UNKNOWN', 'Unknown relay address.');
     const entry = tunnelFor(url.hostname, info);
-    entry.usedAt = now();
+    entry.usedAt = Date.now();
     init.signal?.throwIfAborted();
     if (entry.tunnel.state === 'connecting' && failed.has(url.hostname)) {
       entry.waited = true;
@@ -147,7 +141,7 @@ export const createRelays = (options: RelaysOptions): Relays => {
     try {
       return await entry.tunnel.fetch(`${url.pathname}${url.search}`, init);
     } finally {
-      entry.usedAt = now();
+      entry.usedAt = Date.now();
     }
   };
 
@@ -177,7 +171,7 @@ export const createRelays = (options: RelaysOptions): Relays => {
       const host = hostOf(info);
       infos.set(host, info);
       try {
-        tunnelFor(host, info).usedAt = now();
+        tunnelFor(host, info).usedAt = Date.now();
       } catch (error) {
         log(`relay connection: ${messageOf(error)}`);
       }

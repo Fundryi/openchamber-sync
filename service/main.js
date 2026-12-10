@@ -311,7 +311,7 @@ var opener = (key) => {
     return new Uint8Array(plain);
   };
 };
-var startHandshake = async (hostKey, flowControl) => {
+var startHandshake = async (hostKey) => {
   const host = await subtle().importKey("jwk", { ...hostKey, ext: true }, ECDH, true, []);
   const own = await subtle().generateKey(ECDH, true, ["deriveBits"]);
   const exported = await subtle().exportKey("jwk", own.publicKey);
@@ -321,7 +321,7 @@ var startHandshake = async (hostKey, flowControl) => {
     v: PROTOCOL_VERSION,
     clientPubJwk: { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y },
     nonce: Buffer.from(nonce).toString("base64url"),
-    ...flowControl ? { flowControl: true } : {}
+    flowControl: true
   });
   return {
     hello,
@@ -336,7 +336,7 @@ var readyOf = (raw) => {
     const message = JSON.parse(raw);
     if (!isRecord(message) || message.t !== "ready" || message.v !== PROTOCOL_VERSION)
       return;
-    return { batch: message.batch === true, flowControl: message.flowControl === true };
+    return { flowControl: message.flowControl === true };
   } catch {
     return;
   }
@@ -346,7 +346,7 @@ var retireOf = (raw) => {
     const message = JSON.parse(raw);
     if (!isRecord(message) || message.type !== "relay-retire" || !Number.isInteger(message.code))
       return;
-    return { code: message.code, reason: typeof message.reason === "string" ? message.reason : "" };
+    return { code: message.code };
   } catch {
     return;
   }
@@ -1694,7 +1694,7 @@ var redeemPairing = async (link, options = {}) => {
     const viaRelay = candidate.kind === "relay" && candidate.relay !== undefined && options.relayUrlFor !== undefined;
     const url = viaRelay ? options.relayUrlFor(candidate.relay) : candidate.url;
     const where = viaRelay ? "the relay" : new URL(url).origin;
-    const timeout = AbortSignal.timeout(viaRelay ? options.relayTimeoutMs ?? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(viaRelay ? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
     try {
       const response = await doFetch(`${url}/api/client-auth/pairing/redeem`, {
         method: "POST",
@@ -1782,6 +1782,8 @@ var slices = (bytes) => {
 var ACK_BYTES = 16 * 1024;
 var ACK_MS = 10;
 var HELLO_RETRY_MS = 1000;
+var PING_MS = 25000;
+var PONG_MS = 15000;
 var NULL_BODY = new Set([204, 205, 304]);
 var relayError = (code, message) => Object.assign(new Error(message), { code });
 var isRecord4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1805,8 +1807,6 @@ var bytesOf = (data) => {
 };
 var openTunnel = (info, options) => {
   const helloMs = options.helloMs ?? 20000;
-  const pingMs = options.pingMs ?? 25000;
-  const pongMs = options.pongMs ?? 15000;
   let state = "connecting";
   let closeCode;
   let channel;
@@ -1826,7 +1826,7 @@ var openTunnel = (info, options) => {
     markFailed = reject;
   });
   ready.catch(() => {});
-  const handshake = startHandshake(info.hostEncPubJwk, true);
+  const handshake = startHandshake(info.hostEncPubJwk);
   handshake.catch(() => {});
   const clearTimers = () => {
     clearInterval(timers.hello);
@@ -1916,11 +1916,11 @@ var openTunnel = (info, options) => {
     clearTimeout(timers.deadline);
     lastHeard = Date.now();
     timers.ping = setInterval(() => {
-      if (Date.now() - lastHeard < pingMs)
+      if (Date.now() - lastHeard < PING_MS)
         return;
       send(encodeFrame(FrameType.Ping, 0));
-      timers.pong ??= setTimeout(() => fail(undefined, "relay keepalive timed out"), pongMs);
-    }, pingMs);
+      timers.pong ??= setTimeout(() => fail(undefined, "relay keepalive timed out"), PONG_MS);
+    }, PING_MS);
     timers.ping.unref?.();
     markReady();
   };
@@ -1983,7 +1983,8 @@ var openTunnel = (info, options) => {
     const signal = init.signal ?? undefined;
     signal?.throwIfAborted();
     await ready;
-    const prepared = new Request(new URL(path, "https://relay.invalid"), { ...init, signal: null });
+    const target = new URL(path, "https://relay.invalid");
+    const prepared = new Request(target, { ...init, signal: null });
     const body = prepared.body ? new Uint8Array(await prepared.arrayBuffer()) : undefined;
     signal?.throwIfAborted();
     if (state !== "open")
@@ -1992,7 +1993,6 @@ var openTunnel = (info, options) => {
     prepared.headers.forEach((value, key) => {
       headers[key] = value;
     });
-    const target = new URL(prepared.url);
     const id = nextStream;
     nextStream += 2;
     return new Promise((resolve, reject) => {
@@ -2148,23 +2148,20 @@ ${info.hostEncPubJwk.y}`).digest("hex").slice(0, 32)}${SUFFIX}`;
 var messageOf2 = (error) => error instanceof Error ? error.message : String(error);
 var createRelays = (options) => {
   const direct = options.fetch ?? fetch;
-  const connectMs = options.connectMs ?? RELAY_CONNECT_MS;
-  const open = options.open ?? ((info) => openTunnel(info, { appVersion: options.appVersion, helloMs: connectMs }));
+  const open = options.open ?? ((info) => openTunnel(info, { appVersion: options.appVersion, helloMs: RELAY_CONNECT_MS }));
   const readyMs = options.readyMs ?? RELAY_READY_MS;
-  const idleMs = options.idleMs ?? IDLE_MS;
-  const now = options.now ?? Date.now;
   const log = options.log ?? (() => {});
   const infos = new Map;
   const live = new Map;
   const refusedUntil = new Map;
   const listeners = new Set;
-  const failed = new Map;
+  const failed = new Set;
   let sweeper;
   const sweep = () => {
     for (const [host, entry] of live) {
       if (entry.tunnel.state === "closed")
         forgetClosed(host, entry);
-      else if (entry.tunnel.active === 0 && now() - entry.usedAt > idleMs) {
+      else if (entry.tunnel.active === 0 && Date.now() - entry.usedAt > IDLE_MS) {
         entry.tunnel.close();
         live.delete(host);
       }
@@ -2176,7 +2173,7 @@ var createRelays = (options) => {
   };
   const forgetClosed = (host, entry) => {
     if (entry.tunnel.closeCode !== undefined && TERMINAL.has(entry.tunnel.closeCode))
-      refusedUntil.set(host, now() + REFUSED_MS);
+      refusedUntil.set(host, Date.now() + REFUSED_MS);
     live.delete(host);
   };
   const tunnelFor = (host, info) => {
@@ -2185,9 +2182,9 @@ var createRelays = (options) => {
       return known;
     if (known)
       forgetClosed(host, known);
-    if ((refusedUntil.get(host) ?? 0) > now())
+    if ((refusedUntil.get(host) ?? 0) > Date.now())
       throw relayError(RELAY_REFUSED, "The relay refused the connection for now.");
-    const entry = { tunnel: open(info), usedAt: now(), waited: false };
+    const entry = { tunnel: open(info), usedAt: Date.now(), waited: false };
     live.set(host, entry);
     const announce = () => {
       if (!entry.waited)
@@ -2206,7 +2203,7 @@ var createRelays = (options) => {
       announce();
     }, (error) => {
       const before = failed.has(host);
-      failed.set(host, now());
+      failed.add(host);
       log(`relay connection: ${messageOf2(error)}`);
       if (!before)
         announce();
@@ -2236,7 +2233,7 @@ var createRelays = (options) => {
     if (!info)
       throw relayError("RELAY_UNKNOWN", "Unknown relay address.");
     const entry = tunnelFor(url.hostname, info);
-    entry.usedAt = now();
+    entry.usedAt = Date.now();
     init.signal?.throwIfAborted();
     if (entry.tunnel.state === "connecting" && failed.has(url.hostname)) {
       entry.waited = true;
@@ -2257,7 +2254,7 @@ var createRelays = (options) => {
     try {
       return await entry.tunnel.fetch(`${url.pathname}${url.search}`, init);
     } finally {
-      entry.usedAt = now();
+      entry.usedAt = Date.now();
     }
   };
   const isRelayUrl = (value) => {
@@ -2286,7 +2283,7 @@ var createRelays = (options) => {
       const host = hostOf(info);
       infos.set(host, info);
       try {
-        tunnelFor(host, info).usedAt = now();
+        tunnelFor(host, info).usedAt = Date.now();
       } catch (error) {
         log(`relay connection: ${messageOf2(error)}`);
       }
@@ -2307,7 +2304,6 @@ var createRelays = (options) => {
 };
 
 // src/service/machine-file.ts
-import { createHash as createHash4 } from "node:crypto";
 import { promises as fs2 } from "node:fs";
 import path2 from "node:path";
 var SETTINGS_FILE2 = "settings.json";
@@ -2323,27 +2319,20 @@ class MachineFileUnreadable extends Error {
   }
 }
 var isRecord5 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var hashOf2 = (value) => createHash4("sha256").update(value === null ? "null" : canonical(value)).digest("hex");
 var readRaw = async (instanceDir) => {
   const file = path2.join(instanceDir, SETTINGS_FILE2);
-  let text;
   try {
     const stat = await fs2.stat(file);
     if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES2)
       throw new MachineFileUnreadable;
-    text = await fs2.readFile(file, "utf8");
+    const parsed = JSON.parse(await fs2.readFile(file, "utf8"));
+    if (!isRecord5(parsed))
+      throw new MachineFileUnreadable;
+    return parsed;
   } catch (error) {
     if (error.code === "ENOENT")
       return {};
     throw error instanceof MachineFileUnreadable ? error : new MachineFileUnreadable;
-  }
-  try {
-    const parsed = JSON.parse(text);
-    if (!isRecord5(parsed))
-      throw new MachineFileUnreadable;
-    return parsed;
-  } catch {
-    throw new MachineFileUnreadable;
   }
 };
 var project = (raw, unit) => {
@@ -2366,7 +2355,7 @@ var writeMachineRows = async (instanceDir, writes, put) => {
       outcome.rejected.push({ unit: write.unit, reason: "not a machine setting Settings Sync copies" });
       continue;
     }
-    if (hashOf2(project(before, write.unit)) !== write.expectHash) {
+    if (hashOf(project(before, write.unit)) !== write.expectHash) {
       outcome.stale.push(write.unit);
       continue;
     }
@@ -2383,7 +2372,7 @@ var writeMachineRows = async (instanceDir, writes, put) => {
   }
   const after = await readRaw(instanceDir).catch(() => ({}));
   for (const write of sent) {
-    if (hashOf2(project(after, write.unit)) === hashOf2(write.value))
+    if (hashOf(project(after, write.unit)) === hashOf(write.value))
       outcome.written.push(write.unit);
     else
       outcome.rejected.push({ unit: write.unit, reason: "OpenChamber on that machine did not keep this value" });
@@ -2487,7 +2476,7 @@ var CAPABILITY_WORDS = {
 var capabilityWords = (ids) => ids.map((id) => CAPABILITY_WORDS[id] ?? id);
 
 // src/service/peer.ts
-import { createHash as createHash6, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
+import { createHash as createHash5, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
 import { promises as fs4 } from "node:fs";
 import path4 from "node:path";
 
@@ -2495,7 +2484,7 @@ import path4 from "node:path";
 import fs3 from "node:fs/promises";
 import os from "node:os";
 import path3 from "node:path";
-import { createHash as createHash5, randomUUID } from "node:crypto";
+import { createHash as createHash4, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 var LOCK_WAIT_MS = 1e4;
 var STALE_LOCK_MS = 5 * 60000;
@@ -2784,7 +2773,7 @@ var projectUnit = (doc, unit) => {
   const value = stripUnit(effectiveUnit(doc, unit));
   return Object.keys(value).length === 0 ? null : value;
 };
-var projectionHash = (value) => createHash5("sha256").update(value === null ? "null" : canonical(value)).digest("hex");
+var projectionHash = (value) => createHash4("sha256").update(value === null ? "null" : canonical(value)).digest("hex");
 var clearKey = (doc, key) => {
   const field = doc.fields[key];
   if (!field || !Object.hasOwn(field, "value"))
@@ -2866,7 +2855,7 @@ var HEX64 = /^[0-9a-f]{64}$/;
 var INVALID = { ok: false, code: "invalid", text: "The request is malformed." };
 var NOT_READY = { ok: false, code: "notReady", text: "The settings file on that machine cannot be read by Settings Sync." };
 var isRecord6 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var keyHash = (key) => createHash6("sha256").update(key).digest("hex");
+var keyHash = (key) => createHash5("sha256").update(key).digest("hex");
 var sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 var newClaimKey = () => randomBytes2(32).toString("hex");
 var projectRows = (doc) => Object.fromEntries(ROW_DEFS.map((row) => [row.id, projectUnit(doc, row.id)]));
@@ -2947,7 +2936,7 @@ var createPeer = (options) => {
     try {
       return await readMachineValues(options.instanceDir);
     } catch (error) {
-      options.log(`reading own machine settings: ${error instanceof MachineFileUnreadable ? "settings.json cannot be read" : error instanceof Error ? error.message : String(error)}`);
+      options.log(`reading own machine settings: ${error instanceof Error ? error.message : String(error)}`);
       return {};
     }
   };
@@ -3082,10 +3071,10 @@ var createPeer = (options) => {
     },
     async write(body) {
       const claim = await authorizedClaim(body);
-      if (!claim)
+      if (!claim || !isRecord6(body))
         return { ok: false, code: "notManaged", text: NOT_MANAGED };
-      const items = isRecord6(body) ? parseItems(body.items) : undefined;
-      if (items === undefined || !isRecord6(body))
+      const items = parseItems(body.items);
+      if (items === undefined)
         return INVALID;
       const answer = await writeLocal(items, accessOf(body));
       const applied = answer.ok ? answer.results.filter((entry) => entry.result === "applied").map((entry) => entry.rowId) : [];
@@ -3134,15 +3123,276 @@ var createPeer = (options) => {
   };
 };
 
+// src/service/reader.ts
+var CALL_TIMEOUT_MS2 = 1e4;
+var HEALTH_TIMEOUT_MS = 4000;
+var BRIDGE_TIMEOUT_MS = 8000;
+var INSTALL_TIMEOUT_MS = 1e5;
+var MAX_HEALTH_CHARS = 64 * 1024;
+var MAX_BRIDGE_CHARS = 8 * 1024 * 1024;
+var BRIDGE_PATH = "/api/guests/openchamber-sync/service/request";
+var BRIDGE_BODY_MAX = 36000;
+var OTHER_MACHINE = "This address now answers as a different machine. Remove it and add it again.";
+var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var base = (target) => target.url.replace(/\/+$/, "");
+var signalOf = (ms, signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+var NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "EADDRNOTAVAIL"]);
+var causeOf = (error) => {
+  const nested = error instanceof Error && error.cause !== null && typeof error.cause === "object" ? error.cause.code : undefined;
+  if (typeof nested === "string")
+    return nested;
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
+    return error.name;
+  const own = error !== null && typeof error === "object" ? error.code : undefined;
+  return typeof own === "string" ? own : "unknown";
+};
+var unreachable = (target, cause) => ({
+  ok: false,
+  code: "unreachable",
+  error: `Cannot reach ${target.name}.`,
+  ...cause === undefined ? {} : { cause, notSent: NOT_SENT.has(cause) }
+});
+var refused = (target) => ({ ok: false, code: "unauthorized", error: `${target.name} refused the saved access. Remove it and add it again.` });
+var readJson = async (response, max) => {
+  try {
+    const text = await response.text();
+    return text.length > max ? undefined : JSON.parse(text);
+  } catch {
+    return;
+  }
+};
+var readIdentity = async (doFetch, target, signal, timeoutMs = HEALTH_TIMEOUT_MS) => {
+  const failed = { ok: false, code: "failed", error: `${target.name} did not say which machine it is.` };
+  let response;
+  try {
+    response = await doFetch(`${base(target)}/health`, { headers: { Accept: "application/json" }, redirect: "manual", signal: signalOf(timeoutMs, signal) });
+  } catch (error) {
+    return unreachable(target, causeOf(error));
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return failed;
+  }
+  const body = await readJson(response, MAX_HEALTH_CHARS);
+  if (!isRecord7(body))
+    return failed;
+  const serverId = typeof body.serverId === "string" && body.serverId.trim() ? body.serverId.trim() : undefined;
+  const runtime = typeof body.runtime === "string" && body.runtime.length <= 40 ? body.runtime : undefined;
+  return { ok: true, ...serverId === undefined ? {} : { serverId }, ...runtime === undefined ? {} : { runtime } };
+};
+var bridgeProblem = (status, body) => {
+  const code = isRecord7(body) && typeof body.error === "string" ? body.error : "";
+  const message = isRecord7(body) && typeof body.message === "string" ? body.message : "";
+  if (status === 401 || status === 403)
+    return "unauthorized";
+  if (status === 404 && code === "not-found")
+    return "missing";
+  if (code === "DISABLED")
+    return "disabled";
+  if (code === "NO_SERVICE" && message.startsWith("Allow this extension"))
+    return "notApproved";
+  if (code === "REQUEST_FAILED")
+    return "unreachable";
+  return "unavailable";
+};
+var PROBLEM_TEXT = {
+  missing: (name) => `Settings Sync is not installed on ${name}.`,
+  disabled: (name) => `Settings Sync is turned off on ${name}. Turn it on under Settings → Extensions there.`,
+  notApproved: (name) => `Settings Sync is not approved on ${name}.`,
+  unavailable: (name) => `Settings Sync on ${name} does not answer right now.`
+};
+var callBridge = async (doFetch, target, request, signal, timeoutMs = BRIDGE_TIMEOUT_MS) => {
+  let response;
+  try {
+    response = await doFetch(`${base(target)}${BRIDGE_PATH}`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${target.bearer}` },
+      body: JSON.stringify(request),
+      redirect: "manual",
+      signal: signalOf(timeoutMs, signal)
+    });
+  } catch (error) {
+    return unreachable(target, causeOf(error));
+  }
+  const wrapped = await readJson(response, MAX_BRIDGE_CHARS);
+  if (!response.ok) {
+    const problem = bridgeProblem(response.status, wrapped);
+    if (problem === "unreachable")
+      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord7(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
+    if (problem === "unauthorized")
+      return refused(target);
+    return { ok: false, code: problem, error: PROBLEM_TEXT[problem](target.name) };
+  }
+  if (!isRecord7(wrapped) || typeof wrapped.status !== "number")
+    return { ok: false, code: "unavailable", error: PROBLEM_TEXT.unavailable(target.name) };
+  let body;
+  try {
+    body = typeof wrapped.body === "string" ? JSON.parse(wrapped.body) : wrapped.body;
+  } catch {
+    body = undefined;
+  }
+  return { ok: true, status: wrapped.status, body };
+};
+var EXTENSION_ID = "openchamber-sync";
+var EXTENSION_NAME = "Settings Sync";
+var TOO_OLD = (name) => `OpenChamber on ${name} is too old for this version of Settings Sync. Update OpenChamber there first.`;
+var installPackage = async (doFetch, target, options) => {
+  const send = async (path, init) => {
+    try {
+      return await doFetch(`${base(target)}${path}`, { ...init, redirect: "manual", signal: signalOf(INSTALL_TIMEOUT_MS, options.signal) });
+    } catch (error) {
+      return { ok: false, code: "unreachable", error: `Cannot reach ${target.name}.`, cause: causeOf(error) };
+    }
+  };
+  const auth = { Accept: "application/json", Authorization: `Bearer ${target.bearer}` };
+  const denied = { ok: false, code: "unauthorized", error: `${target.name} refused the saved access. Remove it and add it again.` };
+  const presence = async () => {
+    const listed = await send("/api/guests", { method: "GET", headers: auth });
+    if (!(listed instanceof Response))
+      return listed;
+    if (listed.status === 401 || listed.status === 403)
+      return denied;
+    const catalog = listed.ok ? await readJson(listed, MAX_BRIDGE_CHARS) : undefined;
+    if (!isRecord7(catalog) || !Array.isArray(catalog.guests))
+      return { ok: false, code: "installFailed", error: `${target.name} did not list its extensions.` };
+    const present = catalog.guests.find((entry) => isRecord7(entry) && entry.id === EXTENSION_ID);
+    if (present !== undefined && !(isRecord7(present) && present.name === EXTENSION_NAME && isRecord7(present.service))) {
+      return { ok: false, code: "otherExtension", error: `${target.name} has a different extension using Settings Sync's id. Remove it there first.` };
+    }
+    return { replace: present !== undefined };
+  };
+  let found = await presence();
+  if ("ok" in found)
+    return found;
+  let source;
+  let gitProblem;
+  if (options.gitUrl) {
+    const cloned = await send("/api/guests", {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: options.gitUrl, ...found.replace ? { replace: true } : {} })
+    });
+    if (cloned instanceof Response) {
+      const answer = await readJson(cloned, MAX_HEALTH_CHARS);
+      const code = isRecord7(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
+      if (cloned.status === 401 || cloned.status === 403)
+        return denied;
+      if (cloned.ok)
+        source = "git";
+      else if (code === "host-too-old")
+        return { ok: false, code: "uploadRefused", error: TOO_OLD(target.name) };
+      else
+        gitProblem = code;
+    } else if (cloned.cause === "ECONNREFUSED") {
+      return cloned;
+    } else {
+      gitProblem = cloned.cause ?? "no answer";
+    }
+    if (source === undefined) {
+      options.log?.(`installing from Git on ${target.id || "new machine"} did not work: ${gitProblem}; using this machine's copy`);
+      found = await presence();
+      if ("ok" in found)
+        return found;
+    }
+  }
+  if (source === undefined) {
+    let zip;
+    try {
+      zip = await options.zip();
+    } catch (error) {
+      options.log?.(`packing the installed extension: ${error instanceof Error ? error.message : String(error)}`);
+      return { ok: false, code: "installFailed", error: "Settings Sync could not pack its own files on this machine." };
+    }
+    const uploaded = await send(`/api/guests/upload${found.replace ? "?replace=true" : ""}`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(zip)
+    });
+    if (!(uploaded instanceof Response))
+      return uploaded;
+    const answer = await readJson(uploaded, MAX_HEALTH_CHARS);
+    if (uploaded.status === 401 || uploaded.status === 403)
+      return denied;
+    if (!uploaded.ok)
+      return { ok: false, code: "uploadRefused", error: isRecord7(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
+    source = "zip";
+  }
+  const granted = await send("/api/guests/openchamber-sync/capabilities", {
+    method: "PUT",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ granted: ["service"] })
+  });
+  if (!(granted instanceof Response))
+    return granted;
+  await granted.body?.cancel().catch(() => {});
+  if (granted.status === 401 || granted.status === 403)
+    return denied;
+  if (!granted.ok)
+    return { ok: false, code: "notGranted", error: `${target.name} installed Settings Sync but did not let it run.` };
+  const done = { ok: true, source, ...gitProblem === undefined ? {} : { gitProblem } };
+  if (!options.enable)
+    return done;
+  const enabled = await send("/api/guests/openchamber-sync/enabled", {
+    method: "PUT",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: true })
+  });
+  if (!(enabled instanceof Response))
+    return enabled;
+  await enabled.body?.cancel().catch(() => {});
+  if (enabled.status === 401 || enabled.status === 403)
+    return denied;
+  return enabled.ok ? done : { ok: false, code: "installFailed", error: `${target.name} installed Settings Sync but did not turn it on.` };
+};
+var revokeOwnDevice = async (doFetch, target, deviceId, signal) => {
+  const call = (path, method) => doFetch(`${base(target)}${path}`, {
+    method,
+    headers: { Accept: "application/json", Authorization: `Bearer ${target.bearer}` },
+    redirect: "manual",
+    signal: signalOf(CALL_TIMEOUT_MS2, signal)
+  });
+  try {
+    if (deviceId === undefined)
+      return "notOurs";
+    const revoked = await call(`/api/client-auth/clients/${encodeURIComponent(deviceId)}`, "DELETE");
+    await revoked.body?.cancel().catch(() => {});
+    return revoked.ok ? "revoked" : "failed";
+  } catch {
+    return "failed";
+  }
+};
+var readDeviceLabel = async (doFetch, target, signal) => {
+  let response;
+  try {
+    response = await doFetch(`${base(target)}/api/client-auth/clients`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${target.bearer}` },
+      redirect: "manual",
+      signal: signalOf(CALL_TIMEOUT_MS2, signal)
+    });
+  } catch {
+    return { ok: false };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return { ok: false };
+  }
+  const body = await readJson(response, MAX_HEALTH_CHARS);
+  const clients = isRecord7(body) && Array.isArray(body.clients) ? body.clients : undefined;
+  if (clients === undefined)
+    return { ok: false };
+  const only = clients.length === 1 && isRecord7(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
+  const label = only ? machineText(only, false) : undefined;
+  return label === undefined ? { ok: true } : { ok: true, label };
+};
+
 // src/service/tabs.ts
-var SELF_ID = "openchamber-sync";
 var TAB_WAIT_MS = 1e4;
 var PEER_TAB_MS = 12000;
 var INSTALL_MS = 1e5;
 var DIFF_LINES = 4000;
 var DIFF_CELLS = 4000000;
 var MODEL_LIST = 200;
-var isRecord7 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var messageOf3 = (error) => error instanceof Error ? error.message : String(error);
 var SECTION_LABELS = {
   codeHosts: "Code hosts and accounts",
@@ -3175,24 +3425,31 @@ var compareVersions = (a, b) => {
   }
   return 0;
 };
-var isSummaryRow = (value) => isRecord7(value) && typeof value.key === "string" && typeof value.label === "string" && typeof value.text === "string" && typeof value.value === "string";
+var isSummaryRow = (value) => isRecord8(value) && typeof value.key === "string" && typeof value.label === "string" && typeof value.text === "string" && typeof value.value === "string";
 var compareRows = (data, order, parentId, withModels = false) => {
   const parentRows = parentId === undefined || data[parentId] === undefined ? undefined : new Map(data[parentId].map((entry) => [entry.key, entry]));
+  const byMachine = new Map;
+  for (const id of order) {
+    const map = new Map;
+    for (const entry of data[id] ?? [])
+      if (!map.has(entry.key))
+        map.set(entry.key, entry);
+    byMachine.set(id, map);
+  }
   const keys = new Map;
   for (const id of [...parentId ? [parentId] : [], ...order])
     for (const entry of data[id] ?? [])
       if (!keys.has(entry.key))
         keys.set(entry.key, entry.label);
   return [...keys].map(([key, label]) => {
+    const theirs = parentRows?.get(key);
     const perMachine = {};
     for (const id of order) {
-      const rows = data[id];
-      if (rows === undefined) {
+      if (data[id] === undefined) {
         perMachine[id] = null;
         continue;
       }
-      const own = rows.find((entry) => entry.key === key);
-      const theirs = parentRows?.get(key);
+      const own = byMachine.get(id).get(key);
       let compare;
       if (id === parentId)
         compare = "parent";
@@ -3264,14 +3521,14 @@ var lineDiff = (left, right) => {
   ];
   return { lines: lines.slice(0, DIFF_LINES), truncated: lines.length > DIFF_LINES };
 };
-var validExtensions = (body) => isRecord7(body) && body.ok === true && Array.isArray(body.extensions) ? body.extensions.filter((entry) => isRecord7(entry) && typeof entry.id === "string" && typeof entry.name === "string" && ["git", "zip", "folder"].includes(String(entry.source)) && Array.isArray(entry.requested) && Array.isArray(entry.granted)) : undefined;
-var validSections = (body) => isRecord7(body) && body.ok === true && Array.isArray(body.sections) ? body.sections.flatMap((section) => isRecord7(section) && ACCOUNT_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : []) : undefined;
-var validTools = (body) => isRecord7(body) && body.ok === true && Array.isArray(body.tools) ? body.tools.flatMap((tool) => isRecord7(tool) && TOOL_ORDER.includes(tool.id) && Array.isArray(tool.sections) ? [{
+var validExtensions = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.extensions) ? body.extensions.filter((entry) => isRecord8(entry) && typeof entry.id === "string" && typeof entry.name === "string" && ["git", "zip", "folder"].includes(String(entry.source)) && Array.isArray(entry.requested) && Array.isArray(entry.granted)) : undefined;
+var validSections = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.sections) ? body.sections.flatMap((section) => isRecord8(section) && ACCOUNT_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : []) : undefined;
+var validTools = (body) => isRecord8(body) && body.ok === true && Array.isArray(body.tools) ? body.tools.flatMap((tool) => isRecord8(tool) && TOOL_ORDER.includes(tool.id) && Array.isArray(tool.sections) ? [{
   id: tool.id,
   installed: tool.installed === true,
-  sections: tool.sections.flatMap((section) => isRecord7(section) && TOOL_SECTION_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : [])
+  sections: tool.sections.flatMap((section) => isRecord8(section) && TOOL_SECTION_ORDER.includes(section.id) && Array.isArray(section.rows) ? [{ id: section.id, rows: section.rows.filter(isSummaryRow) }] : [])
 }] : []) : undefined;
-var validFile = (body) => isRecord7(body) && body.ok === true && (typeof body.text === "string" || body.text === null) ? { ok: true, text: body.text, tooLarge: body.tooLarge === true } : undefined;
+var validFile = (body) => isRecord8(body) && body.ok === true && (typeof body.text === "string" || body.text === null) ? { ok: true, text: body.text, tooLarge: body.tooLarge === true } : undefined;
 var approvedOf = (info) => info.requested.every((capability) => info.granted.includes(capability));
 var createTabs = (deps) => {
   const waitMs = deps.waitMs ?? TAB_WAIT_MS;
@@ -3301,7 +3558,7 @@ var createTabs = (deps) => {
       return { sections };
     if (tools)
       return { tools };
-    return isRecord7(answer.body) && typeof answer.body.text === "string" ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
+    return isRecord8(answer.body) && typeof answer.body.text === "string" ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
   };
   const load = (tab, machine) => {
     const key = `${tab}|${machine.id}`;
@@ -3348,10 +3605,6 @@ var createTabs = (deps) => {
     }
     return { machines, views, data };
   };
-  const parentWithData = (data) => {
-    const parentId = deps.parentId();
-    return parentId !== undefined && data[parentId] !== undefined ? parentId : undefined;
-  };
   const extensions = async () => {
     const { machines, views, data } = await gather("extensions");
     const lists = Object.fromEntries(machines.map((machine) => [machine.id, data[machine.id]?.extensions]));
@@ -3382,9 +3635,9 @@ var createTabs = (deps) => {
         const info = list.find((entry) => entry.id === id);
         if (!info) {
           perMachine[machine.id] = { present: false };
-          if (id === SELF_ID)
+          if (id === EXTENSION_ID)
             continue;
-          const source = holders.find((holder) => holder.machineId === parentId && holder.info.source !== "folder") ?? holders.find((holder) => holder.info.source !== "folder") ?? holders[0];
+          const source = holders.find((holder) => holder.info.source !== "folder") ?? holders[0];
           if (!source)
             continue;
           if (source.info.source === "folder") {
@@ -3402,7 +3655,7 @@ var createTabs = (deps) => {
           continue;
         }
         let compare;
-        if (machine.id === parentId && parentList)
+        if (machine.id === parentId)
           compare = "parent";
         else if (!parentList)
           compare = "noParent";
@@ -3414,32 +3667,31 @@ var createTabs = (deps) => {
         } else
           compare = info.version === parentInfo.version ? "same" : "different";
         perMachine[machine.id] = { ...info, present: true, approved: approvedOf(info), compare };
-        if (id !== SELF_ID && info.source === "git" && info.version && newest && compareVersions(info.version, newest) < 0) {
+        if (id !== EXTENSION_ID && info.source === "git" && info.version && newest && compareVersions(info.version, newest) < 0) {
           actions[machine.id] = { kind: "update", to: machine.id, text: `This updates ${info.name} on ${machine.name} from its Git source. Its saved data stays.` };
         }
       }
-      return { id, name, self: id === SELF_ID, perMachine, actions };
+      return { id, name, self: id === EXTENSION_ID, perMachine, actions };
     });
     return { ok: true, ...parentId ? { parentId } : {}, machines: views, extensions: rows };
   };
   const accounts = async () => {
     const { machines, views, data } = await gather("accounts");
     const order = machines.map((machine) => machine.id);
-    const parentId = parentWithData(data);
+    const parentId = deps.parentId();
     const sections = ACCOUNT_ORDER.map((id) => {
       const rows = Object.fromEntries(order.map((machineId) => {
         const summary = data[machineId];
         return [machineId, summary?.sections.find((section) => section.id === id)?.rows];
       }));
-      return { id, label: SECTION_LABELS[id], rows: compareRows(rows, order, deps.parentId() === parentId ? parentId : undefined, id === "providers") };
+      return { id, label: SECTION_LABELS[id], rows: compareRows(rows, order, parentId, id === "providers") };
     });
-    const chosen = deps.parentId();
-    return { ok: true, ...chosen ? { parentId: chosen } : {}, machines: views, sections };
+    return { ok: true, ...parentId ? { parentId } : {}, machines: views, sections };
   };
   const harness = async () => {
     const { machines, views, data } = await gather("harness");
     const order = machines.map((machine) => machine.id);
-    const parentId = parentWithData(data);
+    const parentId = deps.parentId();
     const tools = TOOL_ORDER.map((toolId) => {
       const perMachine = {};
       const toolOf = (machineId) => data[machineId]?.tools.find((tool) => tool.id === toolId);
@@ -3454,8 +3706,7 @@ var createTabs = (deps) => {
       });
       return { id: toolId, label: TOOL_LABELS[toolId], perMachine, sections };
     });
-    const chosen = deps.parentId();
-    return { ok: true, ...chosen ? { parentId: chosen } : {}, machines: views, tools };
+    return { ok: true, ...parentId ? { parentId } : {}, machines: views, tools };
   };
   const fileOf = async (machine, file) => {
     let answer;
@@ -3531,9 +3782,9 @@ var createTabs = (deps) => {
     if (!answer.ok)
       return { ok: false, code: "unavailable", text: answer.text };
     const body = answer.body;
-    if (isRecord7(body) && body.ok === true && typeof body.zip === "string")
+    if (isRecord8(body) && body.ok === true && typeof body.zip === "string")
       return { ok: true, zip: body.zip, bytes: Number(body.bytes) || 0 };
-    return { ok: false, code: isRecord7(body) && typeof body.code === "string" ? body.code : "failed", text: isRecord7(body) && typeof body.text === "string" ? body.text : `Settings Sync on ${from.name} could not pack the extension.` };
+    return { ok: false, code: isRecord8(body) && typeof body.code === "string" ? body.code : "failed", text: isRecord8(body) && typeof body.text === "string" ? body.text : `Settings Sync on ${from.name} could not pack the extension.` };
   };
   const refuse = (code, text) => ({ ok: false, code, text });
   const copyInner = async (extensionId, fromId, toId) => {
@@ -3542,7 +3793,7 @@ var createTabs = (deps) => {
     const to = machines.find((machine) => machine.id === toId);
     if (!from || !to || from.id === to.id)
       return refuse("invalid", "Pick two different machines from the list.");
-    if (extensionId === SELF_ID)
+    if (extensionId === EXTENSION_ID)
       return refuse("invalid", "Settings Sync itself is installed with Install in the machine list.");
     for (const machine of [from, to])
       if (!machine.ready)
@@ -3574,7 +3825,7 @@ var createTabs = (deps) => {
         return refuse(packed.code === "tooLarge" ? "tooLarge" : "installFailed", packed.text);
       installed = await send(target, "/api/guests/upload", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(Buffer.from(packed.zip, "base64")) });
     }
-    const code = "error" in installed ? "unreachable" : isRecord7(installed.body) && typeof installed.body.error === "string" ? installed.body.error : `HTTP ${installed.status}`;
+    const code = "error" in installed ? "unreachable" : isRecord8(installed.body) && typeof installed.body.error === "string" ? installed.body.error : `HTTP ${installed.status}`;
     if (installed.status === 409 || code === "already-installed" || code === "id-taken")
       return refuse("exists", `${source.name} is already on ${to.name}. Settings Sync never replaces an extension, because that erases its saved data there.`);
     if (installed.status < 200 || installed.status >= 300) {
@@ -3625,7 +3876,7 @@ var createTabs = (deps) => {
     if (typeof list === "string")
       return refuse("unavailable", list);
     const info = list.find((entry) => entry.id === extensionId);
-    if (!info || info.source !== "git" || extensionId === SELF_ID)
+    if (!info || info.source !== "git" || extensionId === EXTENSION_ID)
       return refuse("notOffered", `Update there is only offered for an extension installed from Git on ${to.name}.`);
     const target = await deps.target(to.id);
     if ("ok" in target)
@@ -3633,7 +3884,7 @@ var createTabs = (deps) => {
     const answer = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/update`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     cache.extensions.delete(to.id);
     if (answer.status < 200 || answer.status >= 300) {
-      const code = "error" in answer ? "unreachable" : isRecord7(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `HTTP ${answer.status}`;
+      const code = "error" in answer ? "unreachable" : isRecord8(answer.body) && typeof answer.body.error === "string" ? answer.body.error : `HTTP ${answer.status}`;
       return refuse("updateFailed", `${to.name} did not update ${info.name} (${code.slice(0, 40)}).`);
     }
     await load("extensions", to);
@@ -3646,268 +3897,6 @@ var createTabs = (deps) => {
     }
   };
   return { extensions, accounts, harness, diff, copy, update, forget };
-};
-
-// src/service/reader.ts
-var CALL_TIMEOUT_MS2 = 1e4;
-var HEALTH_TIMEOUT_MS = 4000;
-var BRIDGE_TIMEOUT_MS = 8000;
-var INSTALL_TIMEOUT_MS = 1e5;
-var MAX_HEALTH_CHARS = 64 * 1024;
-var MAX_BRIDGE_CHARS = 8 * 1024 * 1024;
-var BRIDGE_PATH = "/api/guests/openchamber-sync/service/request";
-var BRIDGE_BODY_MAX = 36000;
-var OTHER_MACHINE = "This address now answers as a different machine. Remove it and add it again.";
-var isRecord8 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var base = (target) => target.url.replace(/\/+$/, "");
-var signalOf = (ms, signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
-var NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "EADDRNOTAVAIL"]);
-var causeOf = (error) => {
-  const nested = error instanceof Error && error.cause !== null && typeof error.cause === "object" ? error.cause.code : undefined;
-  if (typeof nested === "string")
-    return nested;
-  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
-    return error.name;
-  const own = error !== null && typeof error === "object" ? error.code : undefined;
-  return typeof own === "string" ? own : "unknown";
-};
-var unreachable = (target, cause) => ({
-  ok: false,
-  code: "unreachable",
-  error: `Cannot reach ${target.name}.`,
-  ...cause === undefined ? {} : { cause, notSent: NOT_SENT.has(cause) }
-});
-var refused = (target) => ({ ok: false, code: "unauthorized", error: `${target.name} refused the saved access. Remove it and add it again.` });
-var readJson = async (response, max) => {
-  try {
-    const text = await response.text();
-    return text.length > max ? undefined : JSON.parse(text);
-  } catch {
-    return;
-  }
-};
-var readIdentity = async (doFetch, target, signal, timeoutMs = HEALTH_TIMEOUT_MS) => {
-  const failed = { ok: false, code: "failed", error: `${target.name} did not say which machine it is.` };
-  let response;
-  try {
-    response = await doFetch(`${base(target)}/health`, { headers: { Accept: "application/json" }, redirect: "manual", signal: signalOf(timeoutMs, signal) });
-  } catch (error) {
-    return unreachable(target, causeOf(error));
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    return failed;
-  }
-  const body = await readJson(response, MAX_HEALTH_CHARS);
-  if (!isRecord8(body))
-    return failed;
-  const serverId = typeof body.serverId === "string" && body.serverId.trim() ? body.serverId.trim() : undefined;
-  const runtime = typeof body.runtime === "string" && body.runtime.length <= 40 ? body.runtime : undefined;
-  return { ok: true, ...serverId === undefined ? {} : { serverId }, ...runtime === undefined ? {} : { runtime } };
-};
-var bridgeProblem = (status, body) => {
-  const code = isRecord8(body) && typeof body.error === "string" ? body.error : "";
-  const message = isRecord8(body) && typeof body.message === "string" ? body.message : "";
-  if (status === 401 || status === 403)
-    return "unauthorized";
-  if (status === 404 && code === "not-found")
-    return "missing";
-  if (code === "DISABLED")
-    return "disabled";
-  if (code === "NO_SERVICE" && message.startsWith("Allow this extension"))
-    return "notApproved";
-  if (code === "REQUEST_FAILED")
-    return "unreachable";
-  return "unavailable";
-};
-var PROBLEM_TEXT = {
-  missing: (name) => `Settings Sync is not installed on ${name}.`,
-  disabled: (name) => `Settings Sync is turned off on ${name}. Turn it on under Settings → Extensions there.`,
-  notApproved: (name) => `Settings Sync is not approved on ${name}.`,
-  unavailable: (name) => `Settings Sync on ${name} does not answer right now.`
-};
-var callBridge = async (doFetch, target, request, signal, timeoutMs = BRIDGE_TIMEOUT_MS) => {
-  let response;
-  try {
-    response = await doFetch(`${base(target)}${BRIDGE_PATH}`, {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${target.bearer}` },
-      body: JSON.stringify(request),
-      redirect: "manual",
-      signal: signalOf(timeoutMs, signal)
-    });
-  } catch (error) {
-    return unreachable(target, causeOf(error));
-  }
-  const wrapped = await readJson(response, MAX_BRIDGE_CHARS);
-  if (!response.ok) {
-    const problem = bridgeProblem(response.status, wrapped);
-    if (problem === "unreachable")
-      return { ...unreachable(target), cause: `HTTP ${response.status} ${isRecord8(wrapped) && typeof wrapped.error === "string" ? wrapped.error.slice(0, 40) : ""}`.trim(), notSent: false };
-    if (problem === "unauthorized")
-      return refused(target);
-    return { ok: false, code: problem, error: PROBLEM_TEXT[problem](target.name) };
-  }
-  if (!isRecord8(wrapped) || typeof wrapped.status !== "number")
-    return { ok: false, code: "unavailable", error: PROBLEM_TEXT.unavailable(target.name) };
-  let body;
-  try {
-    body = typeof wrapped.body === "string" ? JSON.parse(wrapped.body) : wrapped.body;
-  } catch {
-    body = undefined;
-  }
-  return { ok: true, status: wrapped.status, body };
-};
-var EXTENSION_ID = "openchamber-sync";
-var EXTENSION_NAME = "Settings Sync";
-var TOO_OLD = (name) => `OpenChamber on ${name} is too old for this version of Settings Sync. Update OpenChamber there first.`;
-var installPackage = async (doFetch, target, options) => {
-  const send = async (path, init) => {
-    try {
-      return await doFetch(`${base(target)}${path}`, { ...init, redirect: "manual", signal: signalOf(INSTALL_TIMEOUT_MS, options.signal) });
-    } catch (error) {
-      return { ok: false, code: "unreachable", error: `Cannot reach ${target.name}.`, cause: causeOf(error) };
-    }
-  };
-  const auth = { Accept: "application/json", Authorization: `Bearer ${target.bearer}` };
-  const denied = { ok: false, code: "unauthorized", error: `${target.name} refused the saved access. Remove it and add it again.` };
-  const presence = async () => {
-    const listed = await send("/api/guests", { method: "GET", headers: auth });
-    if (!(listed instanceof Response))
-      return listed;
-    if (listed.status === 401 || listed.status === 403)
-      return denied;
-    const catalog = listed.ok ? await readJson(listed, MAX_BRIDGE_CHARS) : undefined;
-    if (!isRecord8(catalog) || !Array.isArray(catalog.guests))
-      return { ok: false, code: "installFailed", error: `${target.name} did not list its extensions.` };
-    const present = catalog.guests.find((entry) => isRecord8(entry) && entry.id === EXTENSION_ID);
-    if (present !== undefined && !(isRecord8(present) && present.name === EXTENSION_NAME && isRecord8(present.service))) {
-      return { ok: false, code: "otherExtension", error: `${target.name} has a different extension using Settings Sync's id. Remove it there first.` };
-    }
-    return { replace: present !== undefined };
-  };
-  let found = await presence();
-  if ("ok" in found)
-    return found;
-  let source;
-  let gitProblem;
-  if (options.gitUrl) {
-    const cloned = await send("/api/guests", {
-      method: "POST",
-      headers: { ...auth, "Content-Type": "application/json" },
-      body: JSON.stringify({ url: options.gitUrl, ...found.replace ? { replace: true } : {} })
-    });
-    if (cloned instanceof Response) {
-      const answer = await readJson(cloned, MAX_HEALTH_CHARS);
-      const code = isRecord8(answer) && typeof answer.error === "string" ? answer.error.slice(0, 40) : `HTTP ${cloned.status}`;
-      if (cloned.status === 401 || cloned.status === 403)
-        return denied;
-      if (cloned.ok)
-        source = "git";
-      else if (code === "host-too-old")
-        return { ok: false, code: "uploadRefused", error: TOO_OLD(target.name) };
-      else
-        gitProblem = code;
-    } else if (cloned.cause === "ECONNREFUSED") {
-      return cloned;
-    } else {
-      gitProblem = cloned.cause ?? "no answer";
-    }
-    if (source === undefined) {
-      options.log?.(`installing from Git on ${target.id || "new machine"} did not work: ${gitProblem}; using this machine's copy`);
-      found = await presence();
-      if ("ok" in found)
-        return found;
-    }
-  }
-  if (source === undefined) {
-    let zip;
-    try {
-      zip = await options.zip();
-    } catch (error) {
-      options.log?.(`packing the installed extension: ${error instanceof Error ? error.message : String(error)}`);
-      return { ok: false, code: "installFailed", error: "Settings Sync could not pack its own files on this machine." };
-    }
-    const uploaded = await send(`/api/guests/upload${found.replace ? "?replace=true" : ""}`, {
-      method: "POST",
-      headers: { ...auth, "Content-Type": "application/octet-stream" },
-      body: new Uint8Array(zip)
-    });
-    if (!(uploaded instanceof Response))
-      return uploaded;
-    const answer = await readJson(uploaded, MAX_HEALTH_CHARS);
-    if (uploaded.status === 401 || uploaded.status === 403)
-      return denied;
-    if (!uploaded.ok)
-      return { ok: false, code: "uploadRefused", error: isRecord8(answer) && answer.error === "host-too-old" ? TOO_OLD(target.name) : `${target.name} did not accept the Settings Sync package.` };
-    source = "zip";
-  }
-  const granted = await send("/api/guests/openchamber-sync/capabilities", {
-    method: "PUT",
-    headers: { ...auth, "Content-Type": "application/json" },
-    body: JSON.stringify({ granted: ["service"] })
-  });
-  if (!(granted instanceof Response))
-    return granted;
-  await granted.body?.cancel().catch(() => {});
-  if (granted.status === 401 || granted.status === 403)
-    return denied;
-  if (!granted.ok)
-    return { ok: false, code: "notGranted", error: `${target.name} installed Settings Sync but did not let it run.` };
-  const done = { ok: true, source, ...gitProblem === undefined ? {} : { gitProblem } };
-  if (!options.enable)
-    return done;
-  const enabled = await send("/api/guests/openchamber-sync/enabled", {
-    method: "PUT",
-    headers: { ...auth, "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled: true })
-  });
-  if (!(enabled instanceof Response))
-    return enabled;
-  await enabled.body?.cancel().catch(() => {});
-  if (enabled.status === 401 || enabled.status === 403)
-    return denied;
-  return enabled.ok ? done : { ok: false, code: "installFailed", error: `${target.name} installed Settings Sync but did not turn it on.` };
-};
-var revokeOwnDevice = async (doFetch, target, deviceId, signal) => {
-  const call = (path, method) => doFetch(`${base(target)}${path}`, {
-    method,
-    headers: { Accept: "application/json", Authorization: `Bearer ${target.bearer}` },
-    redirect: "manual",
-    signal: signalOf(CALL_TIMEOUT_MS2, signal)
-  });
-  try {
-    if (deviceId === undefined)
-      return "notOurs";
-    const revoked = await call(`/api/client-auth/clients/${encodeURIComponent(deviceId)}`, "DELETE");
-    await revoked.body?.cancel().catch(() => {});
-    return revoked.ok ? "revoked" : "failed";
-  } catch {
-    return "failed";
-  }
-};
-var readDeviceLabel = async (doFetch, target, signal) => {
-  let response;
-  try {
-    response = await doFetch(`${base(target)}/api/client-auth/clients`, {
-      headers: { Accept: "application/json", Authorization: `Bearer ${target.bearer}` },
-      redirect: "manual",
-      signal: signalOf(CALL_TIMEOUT_MS2, signal)
-    });
-  } catch {
-    return { ok: false };
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    return { ok: false };
-  }
-  const body = await readJson(response, MAX_HEALTH_CHARS);
-  const clients = isRecord8(body) && Array.isArray(body.clients) ? body.clients : undefined;
-  if (clients === undefined)
-    return { ok: false };
-  const only = clients.length === 1 && isRecord8(clients[0]) && typeof clients[0].label === "string" ? clients[0].label.trim().slice(0, 60) : undefined;
-  const label = only ? machineText(only, false) : undefined;
-  return label === undefined ? { ok: true } : { ok: true, label };
 };
 
 // src/service/secure-file.ts
@@ -4301,7 +4290,7 @@ var fitsBridge = (path, payload) => {
   return request.body.length <= BRIDGE_BODY_MAX && Buffer.byteLength(JSON.stringify(request)) <= BRIDGE_REQUEST_MAX;
 };
 var createControl = (deps) => {
-  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, ...deps.openTunnel ? { open: deps.openTunnel } : {}, log: deps.log });
+  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, log: deps.log });
   const doFetch = relays.fetch;
   const redeem = deps.redeem ?? redeemPairing;
   const newKey = deps.newKey ?? newClaimKey;
@@ -4876,7 +4865,7 @@ var createControl = (deps) => {
   };
   const managesOthers = async () => {
     for (const item of data().machines) {
-      if (isLocal(item) || isThisMachine(item))
+      if (isThisMachine(item))
         continue;
       const copy = reads.get(item.id)?.copy;
       if (copy === "managedElsewhere" || copy === "missing")
@@ -4921,6 +4910,8 @@ var createControl = (deps) => {
       for (const key of Object.keys(draft.didNotStick))
         if (key.startsWith(`${record.id}|`))
           delete draft.didNotStick[key];
+      if (record.source === "app" && record.appKey !== undefined && !draft.hiddenKeys.includes(record.appKey))
+        draft.hiddenKeys.push(record.appKey);
       history(draft, `Removed ${record.name}.`, { kind: "machineRemoved", to: record.id });
     });
   };
@@ -5068,61 +5059,6 @@ var createControl = (deps) => {
     labels.delete(record.id);
     deps.availability.forget(record.id);
   };
-  const addAppInner = async (key) => {
-    const connection = connections.find((entry) => entry.key === key);
-    if (!connection)
-      return refusal("unknownConnection", "That machine is not in Settings → Remote Instances any more.");
-    const existing = data().machines.find((item) => item.appKey === key);
-    if (existing)
-      return refusal("alreadyAdded", `This machine is already in the list as ${existing.name}.`);
-    const known = twinOf(connection);
-    if (known?.source === "link") {
-      await upgrade(known, connection);
-      await readAll([known.id]);
-      return answer();
-    }
-    if (known)
-      return refusal("alreadyAdded", `This machine is already in the list as ${known.name}.`);
-    let url = connection.url;
-    let identity = url ? await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health) : undefined;
-    const expectedId = connection.relay?.serverId ?? connection.serverId;
-    if (connection.relay && (!identity?.ok || identity.serverId !== expectedId)) {
-      url = relays.urlFor(connection.relay);
-      identity = await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health);
-    }
-    if (!identity?.ok)
-      return refusal("unreachable", `${connection.name} does not answer. Check that it is on and reachable from here.`);
-    if (connection.serverId !== undefined && identity.serverId !== connection.serverId)
-      return refusal("identityMismatch", `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
-    const serverId = identity.serverId;
-    const twin = twinOf(connection, serverId);
-    if (twin?.source === "link") {
-      await upgrade(twin, connection);
-      await readAll([twin.id]);
-      return answer();
-    }
-    if (twin)
-      return refusal("alreadyAdded", `This machine is already in the list as ${twin.name}.`);
-    if (key !== LOCAL_KEY) {
-      const probe = await bridgeTo({ id: "", name: connection.name, url, bearer: connection.token }, PEER_PATHS.hello, {});
-      if (!probe.ok && probe.code === "unauthorized")
-        return refusal("unauthorized", `${connection.name} refused the connection from Remote Instances. Connect it again there.`);
-      if (!probe.ok && probe.code === "unreachable")
-        return refusal("unreachable", `${connection.name} does not answer. Check that it is on and reachable from here.`);
-    }
-    const id = deps.newId();
-    await deps.store.update((draft) => {
-      draft.machines.push({ id, name: connection.name, url: connection.url, ...serverId ? { serverId } : {}, addedAt: deps.now(), source: "app", appKey: key });
-      draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
-      if (key === LOCAL_KEY)
-        draft.localOffered = true;
-      history(draft, `Added ${connection.name}.`, { kind: "machineAdded", to: id });
-    });
-    if (key !== LOCAL_KEY)
-      await claimIfFree(id);
-    await readAll([id]);
-    return answer();
-  };
   const addApp = (key) => exclusive(async () => {
     if (!data().machines.some((item) => item.appKey === key))
       await syncConnections();
@@ -5134,7 +5070,11 @@ var createControl = (deps) => {
         await readAll([existing.id]);
       return answer();
     }
-    return addAppInner(key);
+    const connection = connections.find((entry) => entry.key === key);
+    const known = connection === undefined ? undefined : twinOf(connection);
+    if (!known)
+      return refusal("unknownConnection", "That machine is not in Settings → Remote Instances any more.");
+    return refusal("alreadyAdded", `This machine is already in the list as ${known.name}.`);
   });
   const showInner = async (key) => {
     if (!connections.some((entry) => entry.key === key))
@@ -5228,13 +5168,6 @@ var createControl = (deps) => {
     if (record.source === "link" || record.pendingRevoke)
       await revokeLink(record);
     await removeRecord(record);
-    if (record.source === "app" && record.appKey !== undefined) {
-      const key = record.appKey;
-      await deps.store.update((draft) => {
-        if (!draft.hiddenKeys.includes(key))
-          draft.hiddenKeys.push(key);
-      });
-    }
     forget(id);
     await afterRead();
     return answer();
@@ -5640,7 +5573,7 @@ var createControl = (deps) => {
       else
         unavailable = read.failure?.error ?? `${item.name} cannot be read right now.`;
     }
-    return { id: item.id, name: item.name, local, ready, ...unavailable === undefined ? {} : { unavailable }, ...item.serverId === undefined ? {} : { serverId: item.serverId } };
+    return { id: item.id, name: item.name, local, ready, ...unavailable === undefined ? {} : { unavailable } };
   });
   const localHostAccess = () => {
     const local = connections.find((entry) => entry.key === LOCAL_KEY);
@@ -5822,7 +5755,7 @@ var packageZip = async (root) => {
 };
 
 // src/service/inventory.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { promises as fs7 } from "node:fs";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -6880,7 +6813,7 @@ var CAPABILITY = /^[a-zA-Z]{1,40}$/;
 var NAME = /^[\w.@:/ +-]{1,120}$/;
 var isRecord10 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var text5 = (value) => typeof value === "string" ? value.trim() : "";
-var hash = (value) => createHash7("sha256").update(value).digest("hex").slice(0, 32);
+var hash = (value) => createHash6("sha256").update(value).digest("hex").slice(0, 32);
 var row = (key, label, shown, value = shown) => ({ key: scrub(key, 160), label: scrub(label, 120), text: shown, value });
 var cap = (list) => list.slice(0, ROW_MAX);
 var messageOf5 = (error) => error instanceof Error ? error.message : String(error);
@@ -6911,10 +6844,10 @@ var stripJsonc = (source) => {
   return out.replace(/,(\s*[}\]])/g, "$1");
 };
 var parseJsonc = (source) => JSON.parse(stripJsonc(source.replace(/^\uFEFF/, "")));
-var readText = async (file, max = MAX_CONFIG_BYTES) => {
+var readText = async (file) => {
   try {
     const stat = await fs7.stat(file);
-    if (!stat.isFile() || stat.size > max)
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES)
       return;
     return await fs7.readFile(file, "utf8");
   } catch {
@@ -7677,6 +7610,12 @@ var extensionId = (body) => {
     throw invalid("extensionId must name an extension.");
   return id;
 };
+var connectionKey = (body) => {
+  const { key } = body;
+  if (typeof key !== "string" || key.length === 0 || key.length > 128)
+    throw invalid("key must name a connection from Remote Instances.");
+  return key;
+};
 var ROUTE_MS = 15000;
 var STILL_WORKING = "Settings Sync is still working on an earlier step. Try again in a moment.";
 var createHandler = (options) => {
@@ -7711,18 +7650,8 @@ var createHandler = (options) => {
       const given = body.name === undefined || body.name === null || typeof body.name === "string" && body.name.trim() === "" ? undefined : name(body.name);
       return control.add({ link, ...given === undefined ? {} : { name: given } });
     }),
-    "POST /machines/add-app": panel((body) => {
-      const { key } = body;
-      if (typeof key !== "string" || key.length === 0 || key.length > 128)
-        throw invalid("key must name a connection from Remote Instances.");
-      return control.addApp(key);
-    }),
-    "POST /machines/show": panel((body) => {
-      const { key } = body;
-      if (typeof key !== "string" || key.length === 0 || key.length > 128)
-        throw invalid("key must name a connection from Remote Instances.");
-      return control.show(key);
-    }),
+    "POST /machines/add-app": panel((body) => control.addApp(connectionKey(body))),
+    "POST /machines/show": panel((body) => control.show(connectionKey(body))),
     "POST /machines/remove": panel((body) => control.remove(machineId(body, "id"))),
     "POST /machines/rename": panel((body) => control.rename(machineId(body, "id"), name(body.name))),
     "POST /parent": panel((body) => control.setParent(machineId(body, "id"))),
@@ -7817,7 +7746,7 @@ var cacheSecrets = (secrets) => {
 // package.json
 var package_default = {
   name: "openchamber-sync",
-  version: "0.10.1",
+  version: "0.10.2",
   description: "Shows the OpenChamber settings of your own machines side by side and copies them between machines when you click",
   private: true,
   type: "module",

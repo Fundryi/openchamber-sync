@@ -1,6 +1,6 @@
 import type { CategoryId } from '../shared/types.ts';
-import type { AccountsTab, CompareRow, DiffLine, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, HarnessTab, TabId, ToolBlock, ToolId } from '../shared/tabs.ts';
-import type { ApplyItem, ApplyResult, Copy, State } from './types.ts';
+import type { AccountsTab, CompareRow, DiffLine, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, TabId, ToolBlock, ToolId } from '../shared/tabs.ts';
+import type { ApplyItem, ApplyResult, Copy, State, TabData } from './types.ts';
 import { readyOnly } from './model.ts';
 import { plainText } from './words.ts';
 
@@ -108,14 +108,12 @@ export const stateOf = (answer: unknown): State | undefined => {
   });
 };
 
-export type TabPayload = ExtensionsTab | AccountsTab | HarnessTab;
-
 const recordOf = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
 const listOf = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isRecord) : []);
 const rowsOf = (value: unknown): CompareRow[] => listOf(value).filter((row) => typeof row.key === 'string' && isRecord(row.perMachine)).map((row) => ({ ...row, label: typeof row.label === 'string' ? row.label : String(row.key) }) as unknown as CompareRow);
 const sectionsOf = <S>(value: unknown): S[] => listOf(value).filter((section) => typeof section.id === 'string').map((section) => ({ ...section, label: typeof section.label === 'string' ? section.label : '', rows: rowsOf(section.rows) }) as unknown as S);
 
-export const tabOf = (tab: TabId, raw: Record<string, unknown>): TabPayload | undefined => {
+export const tabOf = (tab: TabId, raw: Record<string, unknown>): TabData | undefined => {
   const base = { ok: true as const, ...(typeof raw.parentId === 'string' ? { parentId: raw.parentId } : {}), machines: recordOf(raw.machines) as ExtensionsTab['machines'] };
   if (tab === 'extensions' && Array.isArray(raw.extensions)) {
     return { ...base, extensions: listOf(raw.extensions).filter((row) => typeof row.id === 'string' && isRecord(row.perMachine)).map((row) => ({ ...row, name: typeof row.name === 'string' ? row.name : String(row.id), self: row.self === true, actions: recordOf(row.actions) }) as unknown as ExtensionRow) };
@@ -174,7 +172,7 @@ export const createClient = (request: Request) => {
     keepDifferent: (machineId: string, rowId: string, on: boolean) => state('POST', '/keep-different', { machineId, rowId, on }),
     refresh: () => state('POST', '/refresh', {}),
     seen: () => state('POST', '/seen', {}),
-    tab: async (tab: TabId): Promise<Result<TabPayload>> => {
+    tab: async (tab: TabId): Promise<Result<TabData>> => {
       const answer = await call('GET', `/tabs/${tab}`);
       if (!answer.ok) return answer;
       const value = tabOf(tab, answer.value);

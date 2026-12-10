@@ -1,13 +1,12 @@
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { CATALOG } from '../shared/catalog.ts';
-import { canonical } from '../shared/types.ts';
 import type { Json, UnitId, UnitValue } from '../shared/types.ts';
 import { validateUnit } from '../shared/validate.ts';
+import { hashOf } from './differences.ts';
 import type { RowsOutcome, RowWrite } from './prefs-file.ts';
 
-export const SETTINGS_FILE = 'settings.json';
+const SETTINGS_FILE = 'settings.json';
 const MAX_SETTINGS_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_KEYS: readonly string[] = Object.values(CATALOG).filter((entry) => entry.scope === 'instance').map((entry) => entry.key);
@@ -15,7 +14,7 @@ const MACHINE_SET: ReadonlySet<string> = new Set(MACHINE_KEYS);
 
 export const isMachineUnit = (unit: UnitId): boolean => MACHINE_SET.has(unit);
 
-export type PutSettings = (changes: Record<string, Json>) => Promise<{ ok: true } | { ok: false; text: string }>;
+type PutSettings = (changes: Record<string, Json>) => Promise<{ ok: true } | { ok: false; text: string }>;
 
 export class MachineFileUnreadable extends Error {
   constructor() {
@@ -25,25 +24,18 @@ export class MachineFileUnreadable extends Error {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const hashOf = (value: UnitValue | null): string => createHash('sha256').update(value === null ? 'null' : canonical(value)).digest('hex');
 
 const readRaw = async (instanceDir: string): Promise<Record<string, unknown>> => {
   const file = path.join(instanceDir, SETTINGS_FILE);
-  let text: string;
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) throw new MachineFileUnreadable();
-    text = await fs.readFile(file, 'utf8');
+    const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
+    if (!isRecord(parsed)) throw new MachineFileUnreadable();
+    return parsed;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw error instanceof MachineFileUnreadable ? error : new MachineFileUnreadable();
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (!isRecord(parsed)) throw new MachineFileUnreadable();
-    return parsed;
-  } catch {
-    throw new MachineFileUnreadable();
   }
 };
 

@@ -1,19 +1,18 @@
 import { capabilityWords, TOOL_LABELS } from '../shared/coding-tools.ts';
-import type { AccountSectionId, AccountsTab, Compare, CompareCell, CompareRow, DiffLine, ExtensionAction, ExtensionCell, ExtensionInfo, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, HarnessTab, MachineTab, TabAnswer, ToolId, ToolSectionId } from '../shared/tabs.ts';
+import type { AccountSectionId, AccountsTab, Compare, CompareCell, CompareRow, DiffLine, ExtensionAction, ExtensionCell, ExtensionInfo, ExtensionRow, ExtensionsTab, FileSide, HarnessDiff, HarnessTab, MachineTab, TabAnswer, TabId, ToolId, ToolSectionId } from '../shared/tabs.ts';
 import type { AccountSection, FileAnswer, HostAccess, InventoryReader, PackAnswer, SummaryRow, ToolSummary } from './inventory.ts';
 import { PEER_PATHS } from './peer.ts';
-import type { PeerTab } from './peer.ts';
+import { EXTENSION_ID } from './reader.ts';
 import type { Failure, Target } from './reader.ts';
 
-export const SELF_ID = 'openchamber-sync';
-export const TAB_WAIT_MS = 10_000;
-export const PEER_TAB_MS = 12_000;
+const TAB_WAIT_MS = 10_000;
+const PEER_TAB_MS = 12_000;
 const INSTALL_MS = 100_000;
 const DIFF_LINES = 4_000;
 const DIFF_CELLS = 4_000_000;
 const MODEL_LIST = 200;
 
-export interface TabMachine { id: string; name: string; local: boolean; ready: boolean; unavailable?: string; serverId?: string }
+export interface TabMachine { id: string; name: string; local: boolean; ready: boolean; unavailable?: string }
 export type Remote = (id: string, path: string, payload: Record<string, unknown>, timeoutMs: number) => Promise<{ ok: true; body: unknown } | { ok: false; text: string }>;
 
 export interface TabsDeps {
@@ -48,7 +47,7 @@ const ACCOUNT_ORDER: readonly AccountSectionId[] = ['codeHosts', 'gitIdentities'
 const TOOL_ORDER: readonly ToolId[] = ['claude', 'codex', 'opencode'];
 const TOOL_SECTION_ORDER: readonly ToolSectionId[] = ['settings', 'plugins', 'mcp', 'instructions'];
 
-export const compareVersions = (a: string, b: string): number => {
+const compareVersions = (a: string, b: string): number => {
   const parts = (value: string) => value.split(/[.+-]/).map((part) => (/^\d+$/.test(part) ? Number(part) : part));
   const left = parts(a);
   const right = parts(b);
@@ -68,18 +67,23 @@ const isSummaryRow = (value: unknown): value is SummaryRow => isRecord(value) &&
 
 export const compareRows = (data: Record<string, SummaryRow[] | undefined>, order: readonly string[], parentId: string | undefined, withModels = false): CompareRow[] => {
   const parentRows = parentId === undefined || data[parentId] === undefined ? undefined : new Map(data[parentId]!.map((entry) => [entry.key, entry]));
+  const byMachine = new Map<string, Map<string, SummaryRow>>();
+  for (const id of order) {
+    const map = new Map<string, SummaryRow>();
+    for (const entry of data[id] ?? []) if (!map.has(entry.key)) map.set(entry.key, entry);
+    byMachine.set(id, map);
+  }
   const keys = new Map<string, string>();
   for (const id of [...(parentId ? [parentId] : []), ...order]) for (const entry of data[id] ?? []) if (!keys.has(entry.key)) keys.set(entry.key, entry.label);
   return [...keys].map(([key, label]): CompareRow => {
+    const theirs = parentRows?.get(key);
     const perMachine: Record<string, CompareCell> = {};
     for (const id of order) {
-      const rows = data[id];
-      if (rows === undefined) {
+      if (data[id] === undefined) {
         perMachine[id] = null;
         continue;
       }
-      const own = rows.find((entry) => entry.key === key);
-      const theirs = parentRows?.get(key);
+      const own = byMachine.get(id)!.get(key);
       let compare: Compare;
       if (id === parentId) compare = 'parent';
       else if (parentRows === undefined) compare = 'noParent';
@@ -169,16 +173,16 @@ const validTools = (body: unknown): ToolSummary[] | undefined => (isRecord(body)
 
 const validFile = (body: unknown): FileAnswer | undefined => (isRecord(body) && body.ok === true && (typeof body.text === 'string' || body.text === null) ? { ok: true, text: body.text as string | null, tooLarge: body.tooLarge === true } : undefined);
 
-export const approvedOf = (info: Pick<ExtensionInfo, 'requested' | 'granted'>): boolean => info.requested.every((capability) => info.granted.includes(capability));
+const approvedOf = (info: Pick<ExtensionInfo, 'requested' | 'granted'>): boolean => info.requested.every((capability) => info.granted.includes(capability));
 
 export const createTabs = (deps: TabsDeps) => {
   const waitMs = deps.waitMs ?? TAB_WAIT_MS;
-  const cache: Record<PeerTab, Map<string, Cached>> = { extensions: new Map(), accounts: new Map(), harness: new Map() };
-  const failures: Record<PeerTab, Map<string, string>> = { extensions: new Map(), accounts: new Map(), harness: new Map() };
+  const cache: Record<TabId, Map<string, Cached>> = { extensions: new Map(), accounts: new Map(), harness: new Map() };
+  const failures: Record<TabId, Map<string, string>> = { extensions: new Map(), accounts: new Map(), harness: new Map() };
   const inflight = new Map<string, Promise<void>>();
   const working = new Set<string>();
 
-  const fetchSummary = async (tab: PeerTab, machine: TabMachine): Promise<Summary | string> => {
+  const fetchSummary = async (tab: TabId, machine: TabMachine): Promise<Summary | string> => {
     if (machine.local) {
       const access = deps.localAccess();
       if (tab !== 'harness' && !access) return 'This machine\'s own OpenChamber connection is not known.';
@@ -197,7 +201,7 @@ export const createTabs = (deps: TabsDeps) => {
     return isRecord(answer.body) && typeof answer.body.text === 'string' ? `${machine.name}: ${answer.body.text}` : `Settings Sync on ${machine.name} did not send this list.`;
   };
 
-  const load = (tab: PeerTab, machine: TabMachine): Promise<void> => {
+  const load = (tab: TabId, machine: TabMachine): Promise<void> => {
     const key = `${tab}|${machine.id}`;
     const running = inflight.get(key);
     if (running) return running;
@@ -215,7 +219,7 @@ export const createTabs = (deps: TabsDeps) => {
     return run;
   };
 
-  const gather = async (tab: PeerTab): Promise<{ machines: TabMachine[]; views: Record<string, MachineTab>; data: Record<string, Summary | undefined> }> => {
+  const gather = async (tab: TabId): Promise<{ machines: TabMachine[]; views: Record<string, MachineTab>; data: Record<string, Summary | undefined> }> => {
     const machines = deps.machines();
     const ready = machines.filter((machine) => machine.ready);
     const loads = ready.map((machine) => load(tab, machine));
@@ -236,11 +240,6 @@ export const createTabs = (deps: TabsDeps) => {
       else views[machine.id] = { state: 'loading' };
     }
     return { machines, views, data };
-  };
-
-  const parentWithData = (data: Record<string, Summary | undefined>): string | undefined => {
-    const parentId = deps.parentId();
-    return parentId !== undefined && data[parentId] !== undefined ? parentId : undefined;
   };
 
   const extensions = async (): Promise<ExtensionsTab> => {
@@ -270,8 +269,8 @@ export const createTabs = (deps: TabsDeps) => {
         const info = list.find((entry) => entry.id === id);
         if (!info) {
           perMachine[machine.id] = { present: false };
-          if (id === SELF_ID) continue;
-          const source = holders.find((holder) => holder.machineId === parentId && holder.info.source !== 'folder') ?? holders.find((holder) => holder.info.source !== 'folder') ?? holders[0];
+          if (id === EXTENSION_ID) continue;
+          const source = holders.find((holder) => holder.info.source !== 'folder') ?? holders[0];
           if (!source) continue;
           if (source.info.source === 'folder') {
             actions[machine.id] = { kind: 'refused', from: source.machineId, to: machine.id, text: `Installed from a folder on ${nameOf(source.machineId)}; copy it there by hand.` };
@@ -288,7 +287,7 @@ export const createTabs = (deps: TabsDeps) => {
           continue;
         }
         let compare: 'parent' | 'same' | 'older' | 'newer' | 'different' | 'noParent';
-        if (machine.id === parentId && parentList) compare = 'parent';
+        if (machine.id === parentId) compare = 'parent';
         else if (!parentList) compare = 'noParent';
         else if (!parentInfo) compare = 'different';
         else if (info.version && parentInfo.version) {
@@ -296,11 +295,11 @@ export const createTabs = (deps: TabsDeps) => {
           compare = order === 0 ? 'same' : order < 0 ? 'older' : 'newer';
         } else compare = info.version === parentInfo.version ? 'same' : 'different';
         perMachine[machine.id] = { ...info, present: true, approved: approvedOf(info), compare };
-        if (id !== SELF_ID && info.source === 'git' && info.version && newest && compareVersions(info.version, newest) < 0) {
+        if (id !== EXTENSION_ID && info.source === 'git' && info.version && newest && compareVersions(info.version, newest) < 0) {
           actions[machine.id] = { kind: 'update', to: machine.id, text: `This updates ${info.name} on ${machine.name} from its Git source. Its saved data stays.` };
         }
       }
-      return { id, name, self: id === SELF_ID, perMachine, actions };
+      return { id, name, self: id === EXTENSION_ID, perMachine, actions };
     });
     return { ok: true, ...(parentId ? { parentId } : {}), machines: views, extensions: rows };
   };
@@ -308,22 +307,21 @@ export const createTabs = (deps: TabsDeps) => {
   const accounts = async (): Promise<AccountsTab> => {
     const { machines, views, data } = await gather('accounts');
     const order = machines.map((machine) => machine.id);
-    const parentId = parentWithData(data);
+    const parentId = deps.parentId();
     const sections = ACCOUNT_ORDER.map((id) => {
       const rows: Record<string, SummaryRow[] | undefined> = Object.fromEntries(order.map((machineId) => {
         const summary = data[machineId] as { sections: AccountSection[] } | undefined;
         return [machineId, summary?.sections.find((section) => section.id === id)?.rows];
       }));
-      return { id, label: SECTION_LABELS[id], rows: compareRows(rows, order, deps.parentId() === parentId ? parentId : undefined, id === 'providers') };
+      return { id, label: SECTION_LABELS[id], rows: compareRows(rows, order, parentId, id === 'providers') };
     });
-    const chosen = deps.parentId();
-    return { ok: true, ...(chosen ? { parentId: chosen } : {}), machines: views, sections };
+    return { ok: true, ...(parentId ? { parentId } : {}), machines: views, sections };
   };
 
   const harness = async (): Promise<HarnessTab> => {
     const { machines, views, data } = await gather('harness');
     const order = machines.map((machine) => machine.id);
-    const parentId = parentWithData(data);
+    const parentId = deps.parentId();
     const tools = TOOL_ORDER.map((toolId) => {
       const perMachine: Record<string, null | { installed: boolean }> = {};
       const toolOf = (machineId: string): ToolSummary | undefined => (data[machineId] as { tools: ToolSummary[] } | undefined)?.tools.find((tool) => tool.id === toolId);
@@ -338,8 +336,7 @@ export const createTabs = (deps: TabsDeps) => {
       });
       return { id: toolId, label: TOOL_LABELS[toolId], perMachine, sections };
     });
-    const chosen = deps.parentId();
-    return { ok: true, ...(chosen ? { parentId: chosen } : {}), machines: views, tools };
+    return { ok: true, ...(parentId ? { parentId } : {}), machines: views, tools };
   };
 
   const fileOf = async (machine: TabMachine, file: ToolId): Promise<FileSide | string> => {
@@ -418,7 +415,7 @@ export const createTabs = (deps: TabsDeps) => {
     const from = machines.find((machine) => machine.id === fromId);
     const to = machines.find((machine) => machine.id === toId);
     if (!from || !to || from.id === to.id) return refuse('invalid', 'Pick two different machines from the list.');
-    if (extensionId === SELF_ID) return refuse('invalid', 'Settings Sync itself is installed with Install in the machine list.');
+    if (extensionId === EXTENSION_ID) return refuse('invalid', 'Settings Sync itself is installed with Install in the machine list.');
     for (const machine of [from, to]) if (!machine.ready) return refuse('unavailable', machine.unavailable ?? `${machine.name} cannot be read right now.`);
     const [sourceList, targetList] = await Promise.all([freshList(from), freshList(to)]);
     if (typeof sourceList === 'string') return refuse('unavailable', sourceList);
@@ -486,7 +483,7 @@ export const createTabs = (deps: TabsDeps) => {
     const list = await freshList(to);
     if (typeof list === 'string') return refuse('unavailable', list);
     const info = list.find((entry) => entry.id === extensionId);
-    if (!info || info.source !== 'git' || extensionId === SELF_ID) return refuse('notOffered', `Update there is only offered for an extension installed from Git on ${to.name}.`);
+    if (!info || info.source !== 'git' || extensionId === EXTENSION_ID) return refuse('notOffered', `Update there is only offered for an extension installed from Git on ${to.name}.`);
     const target = await deps.target(to.id);
     if ('ok' in target) return refuse('unavailable', target.error);
     const answer = await send(target, `/api/guests/${encodeURIComponent(extensionId)}/update`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -508,5 +505,3 @@ export const createTabs = (deps: TabsDeps) => {
 
   return { extensions, accounts, harness, diff, copy, update, forget };
 };
-
-export type Tabs = ReturnType<typeof createTabs>;

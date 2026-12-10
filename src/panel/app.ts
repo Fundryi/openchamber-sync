@@ -208,7 +208,7 @@ export const startApp = (root: HTMLElement, request: Request, memory?: TabMemory
     if (state.managedBy) renderManaged(screenRoot, screenScope, state, state.managedBy, app);
     else if (shown.kind === 'add') renderAdd(screenRoot, screenScope, state, app);
     else if (machine) renderMachine(screenRoot, screenScope, state, machine, app);
-    else if (shown.kind === 'history') renderHistory(screenRoot, screenScope, state, app);
+    else if (shown.kind === 'history') renderHistory(screenRoot, state, app);
     else if (shown.kind === 'file') renderFile(screenRoot, screenScope, state, shown, app);
     else renderOverview(screenRoot, screenScope, state, app);
     const scroller = screenRoot.querySelector('.ss-scroll');

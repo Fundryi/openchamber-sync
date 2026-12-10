@@ -1,5 +1,3 @@
-import { mountButton } from '@openchamber/sdk/ui';
-
 export interface Scope {
   hold: <T extends { dispose: () => void }>(handle: T) => T;
   dispose: () => void;
@@ -175,7 +173,6 @@ export const STYLE = `
   .ss-mrow-copy[data-stack] { flex-direction: column; align-items: flex-start; gap: 0.125rem; }
   .ss-mrow-problem { color: var(--oc-warning-text, var(--oc-warning)); }
   .ss-mrow-managed { color: var(--oc-muted); }
-  .ss-mrow.ss-pickrow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: none; }
   .ss-gap { margin-top: 0.75rem; }
 
   .ss-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.625rem; }
@@ -237,10 +234,9 @@ export const STYLE = `
   .ss-tab-content { gap: 0.875rem; }
   .ss-tab-section { display: flex; flex-direction: column; gap: 0.125rem; margin-top: 0.5rem; }
   .ss-tab-section-title { font-size: 0.875rem; font-weight: 600; }
-  .ss-tab-empty:empty { display: none; }
   .ss-tool { display: flex; flex-direction: column; gap: 0.5rem; padding-top: 0.75rem; border-top: 1px solid color-mix(in srgb, var(--oc-border) 60%, transparent); }
   .ss-tool:first-of-type { border-top: 0; padding-top: 0; }
-  .ss-compare td[data-state="different"], .ss-compare td[data-state="older"] { background: color-mix(in srgb, var(--oc-primary) 6%, transparent); }
+  .ss-compare td[data-state="different"] { background: color-mix(in srgb, var(--oc-primary) 6%, transparent); }
   .ss-compare td[data-state="missing"] { background: color-mix(in srgb, var(--oc-warning) 8%, transparent); }
   .ss-compare .ss-name-label { white-space: normal; height: auto; overflow-wrap: anywhere; }
   .ss-compare .ss-name-sub { display: block; }
@@ -290,7 +286,6 @@ export const STYLE = `
     .ss-mrow-copy { grid-area: copy; }
     .ss-mrow-copy .oc-sdk-btn { height: 2.75rem; }
     .ss-mrow-copy > .oc-sdk-btn { width: 100%; }
-    .ss-mrow.ss-pickrow { grid-template-areas: "main action"; }
     .ss-card-head > .oc-sdk-check { min-height: 2.75rem; }
     .ss-toolbar { align-items: stretch; }
     .ss-toolbar .oc-sdk-select { flex: 1 1 100%; max-width: none; }

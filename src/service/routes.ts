@@ -117,6 +117,12 @@ const extensionId = (body: Record<string, unknown>): string => {
   return id;
 };
 
+const connectionKey = (body: Record<string, unknown>): string => {
+  const { key } = body;
+  if (typeof key !== 'string' || key.length === 0 || key.length > 128) throw invalid('key must name a connection from Remote Instances.');
+  return key;
+};
+
 export const ROUTE_MS = 15_000;
 export const STILL_WORKING = 'Settings Sync is still working on an earlier step. Try again in a moment.';
 
@@ -153,16 +159,8 @@ export const createHandler = (options: { token: string; control: Control; peer: 
       const given = body.name === undefined || body.name === null || (typeof body.name === 'string' && body.name.trim() === '') ? undefined : name(body.name);
       return control.add({ link, ...(given === undefined ? {} : { name: given }) });
     }),
-    'POST /machines/add-app': panel((body) => {
-      const { key } = body;
-      if (typeof key !== 'string' || key.length === 0 || key.length > 128) throw invalid('key must name a connection from Remote Instances.');
-      return control.addApp(key);
-    }),
-    'POST /machines/show': panel((body) => {
-      const { key } = body;
-      if (typeof key !== 'string' || key.length === 0 || key.length > 128) throw invalid('key must name a connection from Remote Instances.');
-      return control.show(key);
-    }),
+    'POST /machines/add-app': panel((body) => control.addApp(connectionKey(body))),
+    'POST /machines/show': panel((body) => control.show(connectionKey(body))),
     'POST /machines/remove': panel((body) => control.remove(machineId(body, 'id'))),
     'POST /machines/rename': panel((body) => control.rename(machineId(body, 'id'), name(body.name))),
     'POST /parent': panel((body) => control.setParent(machineId(body, 'id'))),

@@ -4,7 +4,7 @@ import { CATALOG, NEVER_SYNC } from '../src/shared/catalog.ts';
 const registryPath = 'node_modules/@openchamber/web/build/server/lib/settings/settings-registry.json';
 const { version } = JSON.parse(readFileSync('node_modules/@openchamber/web/package.json', 'utf8')) as { version: string };
 const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as { fields: Record<string, { scope: string; perSurface?: boolean; owner?: string; secret?: boolean; computed?: boolean; derived?: boolean }> };
-const FORBIDDEN_NAME = /path|dir|director|url|tunnel|project|bookmark|port|host|token|install|binary|shell|password/i;
+const FORBIDDEN_NAME = /path|dir|url|tunnel|project|bookmark|port|host|token|install|binary|shell|password/i;
 
 const problems: string[] = [];
 for (const entry of Object.values(CATALOG)) {

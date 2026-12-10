@@ -75,7 +75,7 @@ export const TOOL_SETTING_SOURCES: Record<ToolId, Record<string, string>> = {
   },
 };
 
-export const CAPABILITY_WORDS: Record<string, string> = {
+const CAPABILITY_WORDS: Record<string, string> = {
   prompt: 'write into the prompt',
   sessions: 'read sessions',
   files: 'read project files',

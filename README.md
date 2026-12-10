@@ -78,7 +78,7 @@ flowchart LR
     laptop --- lfile[("Laptop's own<br/>settings")]
 ```
 
-One machine runs the panel and manages the others. Every other machine runs its own copy of Settings Sync. That copy reads and writes only that machine's own OpenChamber settings, and only when the managing machine asks.
+One machine runs the panel and manages the others. Every other machine runs its own copy of Settings Sync. That copy reads and writes that machine's own OpenChamber settings only when the managing machine asks, and for the other tabs it sends scrubbed summaries of its extensions, accounts and coding tools.
 
 ### The parent
 
@@ -146,7 +146,7 @@ The full list is in [`src/shared/catalog.ts`](src/shared/catalog.ts).
 
 - **Your machines only.** Settings Sync talks only to machines you add yourself: your own Remote Instances connections, or a device link you create. It has no server of its own, no account and no cloud service. Nobody else can find or join your machines through it.
 - **One manager per machine.** A copy installed from the panel belongs to the machine that installed it. Another machine can take over only after you press **Manage from here instead** on the managed machine itself.
-- **Only its own settings.** Each copy reads and writes only its own machine's OpenChamber settings, and only the settings listed above. Nothing else leaves the machine. Machine-wide settings are changed through that machine's own OpenChamber, never by editing its files directly.
+- **Only settings and extensions are written.** Each copy writes only its own machine's OpenChamber settings, and only the settings listed above. Machine-wide settings are changed through that machine's own OpenChamber, never by editing its files directly. Extensions are installed, updated and approved only after you confirm, through the target's own OpenChamber. Accounts, providers and coding tools are never written. For the other tabs a copy sends scrubbed summaries of its extensions, accounts, providers and coding tools, a masked instruction file when you open its difference, and an extension's folder when you copy one installed from a ZIP.
 - **Same access as OpenChamber.** Anyone who can already sign in to an OpenChamber can use Settings Sync there, just as they can use OpenChamber's own settings screen.
 - **Keys stay where they are.** Connection tokens from Remote Instances are read in place and never copied. A machine added by device link has its key kept in a file only your user can read.
 - **Removing is two places.** Taking a machine out of Settings Sync does not remove its entry under **Settings → Remote Instances** on that machine. Remove it there too.
@@ -181,7 +181,7 @@ No. There is no shared group to join. Settings Sync only knows the machines you 
 Only what you click. Each button names the source and the target, and a value that changed since you looked is not copied.
 
 **Does it sync my OpenCode setup, like providers, agents or MCP servers?**
-No. Only OpenChamber's own look and behavior settings. See [What syncs](#what-syncs).
+No, it never writes them. It shows OpenCode providers, agents and MCP servers side by side for comparison, and copies only OpenChamber's own settings and extensions. See [What syncs](#what-syncs).
 
 **Can I keep one setting different on one machine?**
 Yes. Press **Keep different here** on that setting, or turn off a whole category for that machine in its **Settings**.

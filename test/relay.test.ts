@@ -17,8 +17,9 @@ import type { Tunnel, WireSocket } from '../src/service/relay/tunnel.ts';
 
 const BIG = 300 * 1024;
 
-const loopback = async (t: TestContext): Promise<{ port: number; seen: { path: string; auth?: string; body: number }[] }> => {
+const loopback = async (t: TestContext): Promise<{ port: number; seen: { path: string; auth?: string; body: number }[]; nextSlow: () => Promise<void> }> => {
   const seen: { path: string; auth?: string; body: number }[] = [];
+  let onSlow = (): void => {};
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -31,6 +32,7 @@ const loopback = async (t: TestContext): Promise<{ port: number; seen: { path: s
       } else if (url.pathname === '/api/echo') {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ length: body.length, sha: createHash('sha256').update(body).digest('hex'), type: request.headers['content-type'], query: url.search }));
       } else if (url.pathname === '/api/slow') {
+        onSlow();
         return;
       } else if (url.pathname === '/api/big') {
         response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(Buffer.alloc(BIG, 7));
@@ -49,13 +51,13 @@ const loopback = async (t: TestContext): Promise<{ port: number; seen: { path: s
     server.closeAllConnections();
     server.close(() => resolve());
   }));
-  return { port: (server.address() as AddressInfo).port, seen };
+  return { port: (server.address() as AddressInfo).port, seen, nextSlow: () => new Promise<void>((resolve) => { onSlow = resolve; }) };
 };
 
 const hostSide = async (port: number) => {
   const keys = await generateEcdhKeyPair();
   const info: RelayInfo = { relayUrl: 'wss://relay.example/connect', serverId: 'host-1', hostEncPubJwk: ecKeyOf(await exportPublicKeyJwk(keys.publicKey))! };
-  const stats = { urls: [] as string[], acks: 0, flowControl: false, closed: 0 };
+  const stats = { urls: [] as string[], acks: 0, flowControl: false };
   const socket = (url: string): WireSocket => {
     stats.urls.push(url);
     const handshake = createHostHandshake(keys.privateKey);
@@ -114,7 +116,6 @@ const hostSide = async (port: number) => {
         inbound = inbound.then(() => receive(copy)).catch((error: unknown) => assert.fail(String(error)));
       },
       close() {
-        stats.closed += 1;
         tunnel?.close();
         setImmediate(() => wire.onclose?.({ code: 1000 }));
       },
@@ -215,7 +216,7 @@ test('relay requests wait only a short time for a first connect, answer as conne
   await assert.rejects(relays.fetch(`${url}/health`, { signal: AbortSignal.timeout(10) }), (error: { code?: string }) => error.code === RELAY_CONNECTING);
   assert.equal(opened.length, 1);
   resolveReady();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await tunnel.ready;
   assert.equal(announced, 1);
   assert.deepEqual(await (await relays.fetch(`${url}/api/x?y=1`)).json(), { path: '/api/x?y=1' });
   assert.deepEqual(direct, ['http://192.0.2.1:3000/health']);
@@ -244,7 +245,7 @@ test('a device link that only offers the relay is redeemed through the relay and
 });
 
 test('a request that times out through the relay closes that connection, and the next request opens a fresh one at once', async (t) => {
-  const { port } = await loopback(t);
+  const { port, nextSlow } = await loopback(t);
   const host = await hostSide(port);
   const opened: Tunnel[] = [];
   const relays = createRelays({ appVersion: '1', open: (info) => {
@@ -262,39 +263,38 @@ test('a request that times out through the relay closes that connection, and the
   assert.equal(opened.length, 2);
   assert.equal(opened[1]!.state, 'open');
   const stopped = new AbortController();
+  const reached = nextSlow();
   const pending = relays.fetch(`${url}/api/slow`, { signal: stopped.signal });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await reached;
   stopped.abort();
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(opened[1]!.state, 'open');
 });
 
 test('a relay connect to a host that is not there resolves to unavailable: closed by the relay at once, or no answer within the connect limit', async () => {
-  const info: RelayInfo = { relayUrl: 'wss://relay.example/', serverId: 'gone', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } };
   const silent = (code?: number) => (): WireSocket => {
     const wire: WireSocket = { binaryType: 'blob', onopen: null, onmessage: null, onclose: null, onerror: null, send() {}, close() {} };
     setImmediate(() => wire.onopen?.({}));
     if (code !== undefined) setTimeout(() => wire.onclose?.({ code }), 20);
     return wire;
   };
-  const hostKeys = await (await import('../node_modules/@openchamber/web/build/server/lib/relay/e2ee.js')).generateEcdhKeyPair();
-  const realKey = ecKeyOf(await (await import('../node_modules/@openchamber/web/build/server/lib/relay/e2ee.js')).exportPublicKeyJwk(hostKeys.publicKey))!;
+  const hostKeys = await generateEcdhKeyPair();
+  const info: RelayInfo = { relayUrl: 'wss://relay.example/', serverId: 'gone', hostEncPubJwk: ecKeyOf(await exportPublicKeyJwk(hostKeys.publicKey))! };
   for (const [label, socket, connectMs] of [['closed with 4008', silent(4008), 5_000], ['no answer', silent(), 200]] as const) {
     const heard: string[] = [];
     const opened: Tunnel[] = [];
-    const relays = createRelays({ appVersion: '1', readyMs: 50, connectMs, open: (entry) => {
+    const relays = createRelays({ appVersion: '1', readyMs: 50, open: (entry) => {
       const tunnel = openTunnel(entry, { appVersion: '1', socket, helloMs: connectMs });
       opened.push(tunnel);
       return tunnel;
     } });
     relays.onReady((url) => heard.push(url));
-    const url = relays.urlFor({ ...info, hostEncPubJwk: realKey });
+    const url = relays.urlFor(info);
     const first = await relays.fetch(`${url}/health`).catch((error: { code?: string }) => error.code);
-    assert.ok(first === RELAY_CONNECTING || first === RELAY_UNAVAILABLE, label);
-    for (let tries = 0; tries < 40 && opened[0]!.state !== 'closed'; tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.deepEqual(heard, first === RELAY_CONNECTING ? [url] : [], label);
     assert.equal(first, label === 'no answer' ? RELAY_CONNECTING : RELAY_UNAVAILABLE, label);
+    await opened[0]!.ready.catch(() => {});
+    assert.equal(opened[0]!.state, 'closed', label);
+    assert.deepEqual(heard, first === RELAY_CONNECTING ? [url] : [], label);
     const started = Date.now();
     assert.equal(await relays.fetch(`${url}/health`).catch((error: { code?: string }) => error.code), RELAY_UNAVAILABLE, label);
     assert.ok(Date.now() - started < 40, label);

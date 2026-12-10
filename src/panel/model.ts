@@ -2,7 +2,7 @@ import { CATALOG } from '../shared/catalog.ts';
 import { canonical } from '../shared/types.ts';
 import type { Json, UnitValue } from '../shared/types.ts';
 import type { ApplyItem, ApplyOutcome, ApplyResult, Difference, DiffState, HistoryEntry, Machine, MainWindow, Row, Signal, State, View } from './types.ts';
-import { closed, count, keyLabel, plainText, rowLabel, rowNameOf, rowsName, VIEW_ORDER, viewOf } from './words.ts';
+import { closed, keyLabel, plainText, rowLabel, rowNameOf, rowsName, VIEW_ORDER, viewOf } from './words.ts';
 
 const DECIDE: ReadonlySet<DiffState> = new Set(['differs', 'blocked', 'didNotStick']);
 const APPLICABLE: ReadonlySet<DiffState> = new Set(['differs', 'didNotStick']);

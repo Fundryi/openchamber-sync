@@ -11,7 +11,7 @@ export const FrameType = {
 
 const HEADER_BYTES = 5;
 const MORE = 0x80;
-export const MAX_PAYLOAD_BYTES = 64 * 1024 - HEADER_BYTES - 5;
+const MAX_PAYLOAD_BYTES = 64 * 1024 - HEADER_BYTES - 5;
 
 export interface Frame { type: number; stream: number; payload: Uint8Array; more: boolean }
 

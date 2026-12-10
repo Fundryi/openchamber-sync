@@ -12,8 +12,7 @@ import type { FileAnswer, HostAccess, InventoryReader, PackAnswer } from './inve
 import { isMachineUnit, MachineFileUnreadable, readMachineValues, writeMachineRows } from './machine-file.ts';
 
 export const PEER_PATHS = { hello: '/peer/hello', claim: '/peer/claim', read: '/peer/read', write: '/peer/write', release: '/peer/release', tab: '/peer/tab', file: '/peer/file', pack: '/peer/pack' } as const;
-export const PEER_TABS = ['extensions', 'accounts', 'harness'] as const;
-export type PeerTab = (typeof PEER_TABS)[number];
+const PEER_TABS = ['extensions', 'accounts', 'harness'] as const;
 const TOOLS = ['claude', 'codex', 'opencode'] as const;
 export const PEER_MAX_ITEMS = 200;
 export const CLAIM_FILE = 'claim.json';
@@ -123,7 +122,7 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
     try {
       return await readMachineValues(options.instanceDir);
     } catch (error) {
-      options.log(`reading own machine settings: ${error instanceof MachineFileUnreadable ? 'settings.json cannot be read' : error instanceof Error ? error.message : String(error)}`);
+      options.log(`reading own machine settings: ${error instanceof Error ? error.message : String(error)}`);
       return {};
     }
   };
@@ -238,9 +237,9 @@ export const createPeer = (options: { instanceDir: string; dataDir: string; vers
     },
     async write(body: unknown): Promise<WriteAnswer> {
       const claim = await authorizedClaim(body);
-      if (!claim) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
-      const items = isRecord(body) ? parseItems(body.items) : undefined;
-      if (items === undefined || !isRecord(body)) return INVALID;
+      if (!claim || !isRecord(body)) return { ok: false, code: 'notManaged', text: NOT_MANAGED };
+      const items = parseItems(body.items);
+      if (items === undefined) return INVALID;
       const answer = await writeLocal(items, accessOf(body));
       const applied = answer.ok ? answer.results.filter((entry) => entry.result === 'applied').map((entry) => entry.rowId) : [];
       if (applied.length > 0) await noteReceived(applied, claim.controlName);

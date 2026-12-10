@@ -16,8 +16,6 @@ export interface TunnelOptions {
   appVersion: string;
   socket?: (url: string) => WireSocket;
   helloMs?: number;
-  pingMs?: number;
-  pongMs?: number;
 }
 
 export type TunnelState = 'connecting' | 'open' | 'closed';
@@ -36,6 +34,8 @@ interface Stream { frame(type: number, payload: Uint8Array): void; fail(error: u
 const ACK_BYTES = 16 * 1024;
 const ACK_MS = 10;
 const HELLO_RETRY_MS = 1_000;
+const PING_MS = 25_000;
+const PONG_MS = 15_000;
 const NULL_BODY = new Set([204, 205, 304]);
 
 export const relayError = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code });
@@ -45,7 +45,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 const defaultSocket = (url: string): WireSocket => new WebSocket(url) as unknown as WireSocket;
 
-export const relaySocketUrl = (info: RelayInfo, appVersion: string): string => {
+const relaySocketUrl = (info: RelayInfo, appVersion: string): string => {
   const url = new URL(info.relayUrl);
   url.searchParams.set('v', String(PROTOCOL_VERSION));
   url.searchParams.set('role', 'client');
@@ -63,8 +63,6 @@ const bytesOf = (data: unknown): Uint8Array | undefined => {
 
 export const openTunnel = (info: RelayInfo, options: TunnelOptions): Tunnel => {
   const helloMs = options.helloMs ?? 20_000;
-  const pingMs = options.pingMs ?? 25_000;
-  const pongMs = options.pongMs ?? 15_000;
   let state: TunnelState = 'connecting';
   let closeCode: number | undefined;
   let channel: Channel | undefined;
@@ -84,7 +82,7 @@ export const openTunnel = (info: RelayInfo, options: TunnelOptions): Tunnel => {
     markFailed = reject;
   });
   ready.catch(() => {});
-  const handshake = startHandshake(info.hostEncPubJwk, true);
+  const handshake = startHandshake(info.hostEncPubJwk);
   handshake.catch(() => {});
 
   const clearTimers = (): void => {
@@ -170,10 +168,10 @@ export const openTunnel = (info: RelayInfo, options: TunnelOptions): Tunnel => {
     clearTimeout(timers.deadline);
     lastHeard = Date.now();
     timers.ping = setInterval(() => {
-      if (Date.now() - lastHeard < pingMs) return;
+      if (Date.now() - lastHeard < PING_MS) return;
       send(encodeFrame(FrameType.Ping, 0));
-      timers.pong ??= setTimeout(() => fail(undefined, 'relay keepalive timed out'), pongMs);
-    }, pingMs);
+      timers.pong ??= setTimeout(() => fail(undefined, 'relay keepalive timed out'), PONG_MS);
+    }, PING_MS);
     timers.ping.unref?.();
     markReady();
   };
@@ -235,7 +233,8 @@ export const openTunnel = (info: RelayInfo, options: TunnelOptions): Tunnel => {
     const signal = init.signal ?? undefined;
     signal?.throwIfAborted();
     await ready;
-    const prepared = new Request(new URL(path, 'https://relay.invalid'), { ...init, signal: null });
+    const target = new URL(path, 'https://relay.invalid');
+    const prepared = new Request(target, { ...init, signal: null });
     const body = prepared.body ? new Uint8Array(await prepared.arrayBuffer()) : undefined;
     signal?.throwIfAborted();
     if (state !== 'open') throw relayError('RELAY_CLOSED', 'relay connection closed');
@@ -243,7 +242,6 @@ export const openTunnel = (info: RelayInfo, options: TunnelOptions): Tunnel => {
     prepared.headers.forEach((value, key) => {
       headers[key] = value;
     });
-    const target = new URL(prepared.url);
     const id = nextStream;
     nextStream += 2;
     return new Promise<Response>((resolve, reject) => {

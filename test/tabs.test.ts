@@ -71,12 +71,12 @@ const HOST: Record<string, unknown> = {
   '/api/tracker/linear/auth/status': { connected: true, account: { id: 'acc', name: 'alice' }, accounts: [{ id: 'acc', name: 'alice', authorizedAt: 1 }] },
 };
 
-const hostFetch = (seen: string[], bearer = 'host-bearer'): typeof fetch => async (input, init) => {
+const hostFetch = (seen: string[]): typeof fetch => async (input, init) => {
   const url = new URL(String(input));
   const route = `${url.pathname}${url.search}`;
   seen.push(route);
   if (url.hostname !== '127.0.0.1') throw new Error('not loopback');
-  if (route !== '/health' && new Headers(init?.headers).get('authorization') !== `Bearer ${bearer}`) return new Response('{}', { status: 401 });
+  if (route !== '/health' && new Headers(init?.headers).get('authorization') !== 'Bearer host-bearer') return new Response('{}', { status: 401 });
   if (!(route in HOST)) return Response.json({ error: 'nope' }, { status: 404 });
   return Response.json(HOST[route]);
 };
@@ -345,7 +345,6 @@ test('a tab answers within its wait even when one machine hangs, and fills that 
   assert.deepEqual([tab.machines.p, tab.machines.q], [{ state: 'ready', at: 1000 }, { state: 'loading' }]);
   assert.equal(tab.extensions[0]!.perMachine.q, null);
   world.release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
   tab = await world.tabs.extensions();
   assert.deepEqual(tab.machines.q, { state: 'ready', at: 1000 });
   assert.equal((tab.extensions[0]!.perMachine.q as unknown as { compare: string }).compare, 'same');

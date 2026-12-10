@@ -1,6 +1,6 @@
 # Settings Sync for OpenChamber
 
-> Settings Sync is an OpenChamber extension that shows the OpenChamber settings of all your own machines side by side and copies a setting from one machine to another when you click. One machine runs the panel and manages the others; every other machine runs its own copy that reads and writes only its own settings. Nothing changes without a click. It has no server, account or cloud of its own.
+> Settings Sync is an OpenChamber extension that shows the OpenChamber settings of all your own machines side by side and copies a setting from one machine to another when you click. One machine runs the panel and manages the others; every other machine runs its own copy that reads and writes its own OpenChamber settings and sends read-only summaries of its extensions, accounts and coding tools. No setting or extension changes without a click. It has no server, account or cloud of its own.
 
 Install: in OpenChamber 2.8.1 or newer, open Settings → Extensions → Add, paste `https://github.com/Fundryi/openchamber-sync`, and approve "Run a local service". Open it: left sidebar → Pages → Settings Sync (a full-screen page; on a phone: sessions and projects list → More → Settings Sync). Other machines come from Settings → Remote Instances; press "Install Settings Sync there" on each. License: MIT.
 

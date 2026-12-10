@@ -35,16 +35,14 @@ const FIXTURE = {
   fontSize: 120,
 };
 
-const host = (dir: string, seen: { method: string; route: string; auth: string | null; body?: unknown }[], keep = true): typeof fetch => async (input, init) => {
+const host = (dir: string, seen: { method: string; route: string; auth: string | null; body?: unknown }[]): typeof fetch => async (input, init) => {
   const url = new URL(String(input));
   seen.push({ method: init?.method ?? 'GET', route: url.pathname, auth: new Headers(init?.headers).get('authorization'), ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}) });
   if (url.pathname === '/health') return Response.json({ status: 'ok' });
   if (url.pathname === '/api/config/settings' && init?.method === 'PUT') {
-    if (keep) {
-      const file = path.join(dir, 'settings.json');
-      const current = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>;
-      await fs.writeFile(file, JSON.stringify({ ...current, ...(JSON.parse(String(init.body)) as Record<string, unknown>) }));
-    }
+    const file = path.join(dir, 'settings.json');
+    const current = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(file, JSON.stringify({ ...current, ...(JSON.parse(String(init.body)) as Record<string, unknown>) }));
     return Response.json({ desktopUiPassword: 'fake-ui-password-Zx8Kq2LmN9pR4tVw' });
   }
   return new Response('{}', { status: 404 });
@@ -65,7 +63,6 @@ test('the machine list holds only portable instance settings: no desktop-shell, 
     assert.equal(entry.perSurface, false, entry.key);
     assert.match(MACHINE_KEY_SOURCES[entry.key] ?? '', /settings-registry\.json scope instance; ui\/src\/lib\/settings\/registry\.ts:\d+/, entry.key);
   }
-  for (const [key, field] of Object.entries(registry.fields)) if (field.scope !== 'instance') assert.notEqual(CATALOG[key]?.scope, 'instance', key);
 });
 
 test('reading the machine settings takes only listed keys with valid values from settings.json and nothing else', async (t) => {

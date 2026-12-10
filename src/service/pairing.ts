@@ -15,8 +15,8 @@ export class TransportError extends Error {
 
 export interface PairingCandidate { url: string; kind: 'direct' | 'relay'; relay?: RelayInfo }
 export interface PairingLink { candidates: PairingCandidate[]; pairingId: string; secret: string; serverId?: string }
-export interface RedeemOptions { fetch?: typeof fetch; label?: string; timeoutMs?: number; relayTimeoutMs?: number; signal?: AbortSignal; relayUrlFor?: (info: RelayInfo) => string; warm?: (info: RelayInfo) => void }
-export interface Redeemed { url: string; direct?: string; relay?: RelayInfo; bearer: string; deviceId: string }
+export interface RedeemOptions { fetch?: typeof fetch; label?: string; timeoutMs?: number; signal?: AbortSignal; relayUrlFor?: (info: RelayInfo) => string; warm?: (info: RelayInfo) => void }
+interface Redeemed { url: string; direct?: string; relay?: RelayInfo; bearer: string; deviceId: string }
 
 const MAX_LINK_CHARS = 16_384;
 const REDEEM_TIMEOUT_MS = 6_000;
@@ -108,7 +108,7 @@ export const redeemPairing = async (link: string, options: RedeemOptions = {}): 
     const viaRelay = candidate.kind === 'relay' && candidate.relay !== undefined && options.relayUrlFor !== undefined;
     const url = viaRelay ? options.relayUrlFor!(candidate.relay!) : candidate.url;
     const where = viaRelay ? 'the relay' : new URL(url).origin;
-    const timeout = AbortSignal.timeout(viaRelay ? options.relayTimeoutMs ?? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(viaRelay ? REDEEM_RELAY_TIMEOUT_MS : options.timeoutMs ?? REDEEM_TIMEOUT_MS);
     try {
       const response = await doFetch(`${url}/api/client-auth/pairing/redeem`, {
         method: 'POST',

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { INSTRUCTION_FILES, TOOL_LABELS, TOOL_SETTINGS } from '../shared/coding-tools.ts';
+import { INSTRUCTION_FILES, TOOL_SETTINGS } from '../shared/coding-tools.ts';
 import type { AccountSectionId, ExtensionInfo, ToolId, ToolSectionId } from '../shared/tabs.ts';
 import { MAX_INSTRUCTION_BYTES } from '../shared/tabs.ts';
 import { storedZip } from './package-zip.ts';
@@ -17,8 +17,7 @@ export type Inventory<T> = { ok: true } & T | { ok: false; code: string; text: s
 export type FileAnswer = { ok: true; text: string | null; tooLarge: boolean } | { ok: false; code: string; text: string };
 export type PackAnswer = { ok: true; zip: string; bytes: number } | { ok: false; code: string; text: string };
 
-export const EXTENSION_SOURCES = ['git', 'zip', 'path'] as const;
-export const MAX_PACK_BYTES = 5_500_000;
+const MAX_PACK_BYTES = 5_500_000;
 const MAX_PACK_FILES = 500;
 const MAX_PACK_UNCOMPRESSED = 40 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 8 * 1024 * 1024;
@@ -36,7 +35,7 @@ const row = (key: string, label: string, shown: string, value = shown): SummaryR
 const cap = <T>(list: T[]): T[] => list.slice(0, ROW_MAX);
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-export const stripJsonc = (source: string): string => {
+const stripJsonc = (source: string): string => {
   let out = '';
   let index = 0;
   while (index < source.length) {
@@ -62,10 +61,10 @@ export const stripJsonc = (source: string): string => {
 
 export const parseJsonc = (source: string): unknown => JSON.parse(stripJsonc(source.replace(/^\uFEFF/, '')));
 
-const readText = async (file: string, max = MAX_CONFIG_BYTES): Promise<string | undefined> => {
+const readText = async (file: string): Promise<string | undefined> => {
   try {
     const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size > max) return undefined;
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return undefined;
     return await fs.readFile(file, 'utf8');
   } catch {
     return undefined;
@@ -105,7 +104,7 @@ const versionOf = (value: unknown): string | undefined => {
   return /^[0-9A-Za-z.+_-]{1,40}$/.test(shown) ? shown : undefined;
 };
 
-export const publicGitUrl = (value: unknown): string | undefined => {
+const publicGitUrl = (value: unknown): string | undefined => {
   try {
     const url = new URL(text(value));
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return undefined;
@@ -115,7 +114,7 @@ export const publicGitUrl = (value: unknown): string | undefined => {
   }
 };
 
-export const extensionsOf = (catalog: unknown): ExtensionInfo[] => {
+const extensionsOf = (catalog: unknown): ExtensionInfo[] => {
   const guests = isRecord(catalog) && Array.isArray(catalog.guests) ? catalog.guests : [];
   const list: ExtensionInfo[] = [];
   for (const guest of guests.slice(0, ROW_MAX)) {
@@ -160,7 +159,7 @@ const hostOf = (instance: string): string => {
 
 const dataOf = (body: unknown): unknown[] => (isRecord(body) && Array.isArray(body.data) ? body.data : Array.isArray(body) ? body : []);
 
-export const providersOf = (providers: unknown, models: unknown, integrations: unknown): SummaryRow[] => {
+const providersOf = (providers: unknown, models: unknown, integrations: unknown): SummaryRow[] => {
   const connected = new Set<string>();
   for (const entry of dataOf(integrations)) {
     if (isRecord(entry) && Array.isArray(entry.connections) && entry.connections.length > 0 && typeof entry.id === 'string') connected.add(entry.id);
@@ -184,20 +183,20 @@ export const providersOf = (providers: unknown, models: unknown, integrations: u
   }));
 };
 
-export const agentsOf = (agents: unknown): SummaryRow[] => cap(dataOf(agents).flatMap((agent): SummaryRow[] => {
+const agentsOf = (agents: unknown): SummaryRow[] => cap(dataOf(agents).flatMap((agent): SummaryRow[] => {
   if (!isRecord(agent)) return [];
   const name = text(agent.name) || text(agent.id);
   if (!name) return [];
   return [row(name, name, agent.hidden === true ? 'hidden' : 'shown')];
 }));
 
-export const mcpOf = (servers: unknown): SummaryRow[] => cap(dataOf(servers).flatMap((server): SummaryRow[] => {
+const mcpOf = (servers: unknown): SummaryRow[] => cap(dataOf(servers).flatMap((server): SummaryRow[] => {
   if (!isRecord(server) || typeof server.name !== 'string') return [];
   const status = isRecord(server.status) && typeof server.status.status === 'string' ? server.status.status : 'unknown';
   return [row(server.name, server.name, ['connected', 'pending', 'disabled', 'failed', 'needs_auth'].includes(status) ? status : 'unknown')];
 }));
 
-export const identitiesOf = (identities: unknown): SummaryRow[] => cap((Array.isArray(identities) ? identities : []).flatMap((identity): SummaryRow[] => {
+const identitiesOf = (identities: unknown): SummaryRow[] => cap((Array.isArray(identities) ? identities : []).flatMap((identity): SummaryRow[] => {
   if (!isRecord(identity)) return [];
   const name = text(identity.name) || text(identity.userName);
   if (!name) return [];
@@ -241,7 +240,7 @@ const toolPaths = (home: string, env: Record<string, string | undefined>): Recor
   };
 };
 
-export const readInstruction = async (file: string): Promise<FileAnswer> => {
+const readInstruction = async (file: string): Promise<FileAnswer> => {
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile()) return { ok: true, text: null, tooLarge: false };
@@ -326,8 +325,6 @@ export const harnessOf = async (home: string, env: Record<string, string | undef
   }
   return tools;
 };
-
-export const toolLabel = (id: ToolId): string => TOOL_LABELS[id];
 
 const walk = async (root: string): Promise<{ name: string; file: string; size: number }[]> => {
   const found: { name: string; file: string; size: number }[] = [];

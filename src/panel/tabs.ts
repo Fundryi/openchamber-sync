@@ -4,21 +4,21 @@ import { add, back, box, h, labelled, line, note } from './dom.ts';
 import type { Scope } from './dom.ts';
 import { cardOrder, columns, copyText } from './model.ts';
 import { THIS_BADGE } from './machines.ts';
-import type { AccountsTab, Compare, CompareCell, CompareRow, ExtensionAction, ExtensionCell, ExtensionRow, ExtensionsTab, HarnessDiff, HarnessTab, MachineTab, TabId, ToolBlock } from '../shared/tabs.ts';
+import type { AccountsTab, Compare, CompareCell, CompareRow, ExtensionAction, ExtensionCell, ExtensionRow, ExtensionsTab, HarnessDiff, HarnessTab, TabId, ToolBlock } from '../shared/tabs.ts';
 import type { App, Machine, PanelTab, Screen, State, TabData } from './types.ts';
 import { count, NOW_LABEL, PARENT_LABEL } from './words.ts';
 
 export interface TabMemory { get: () => Promise<unknown>; set: (tab: PanelTab) => void }
 
-export const TABS: readonly { id: PanelTab; label: string }[] = [
+const TABS: readonly { id: PanelTab; label: string }[] = [
   { id: 'settings', label: 'Settings' },
   { id: 'extensions', label: 'Extensions' },
   { id: 'accounts', label: 'Accounts and providers' },
   { id: 'harness', label: 'Coding tools' },
 ];
 
-export const COMPARE_ONLY = 'Compare only. Settings Sync shows the differences here but never changes these.';
-export const SELF_NOTE = 'Install and update it from the machine list above.';
+const COMPARE_ONLY = 'Compare only. Settings Sync shows the differences here but never changes these.';
+const SELF_NOTE = 'Install and update it from the machine list above.';
 
 const SECTION_NOTES: Record<string, string> = {
   codeHosts: 'Code hosts like GitHub, and the accounts signed in on each machine.',
@@ -59,7 +59,7 @@ export const initTabs = (memory: TabMemory | undefined, redraw: () => void): voi
 
 export const currentTab = (): PanelTab => tabs.current;
 
-export const loadTab = async (app: App, tab: PanelTab = tabs.current): Promise<void> => {
+const loadTab = async (app: App, tab: PanelTab = tabs.current): Promise<void> => {
   if (tab === 'settings') return;
   const entry = tabs.loaded[tab] ?? { loading: false };
   if (entry.loading) return;
@@ -68,7 +68,7 @@ export const loadTab = async (app: App, tab: PanelTab = tabs.current): Promise<v
   const answer = await app.client.tab(tab);
   tabs.loaded[tab] = answer.ok ? { data: answer.value, loading: false } : { ...entry, loading: false, failure: answer.message };
   app.redraw();
-  const machines = answer.ok ? Object.values((answer.value as { machines: Record<string, MachineTab> }).machines) : [];
+  const machines = answer.ok ? Object.values(answer.value.machines) : [];
   if (machines.some((machine) => machine.state === 'loading') && !entry.again) {
     tabs.loaded[tab] = { ...tabs.loaded[tab]!, again: true };
     setTimeout(() => {
@@ -84,7 +84,7 @@ export const checkNow = async (app: App): Promise<void> => {
   await loadTab(app);
 };
 
-export const renderTabBar = (root: HTMLElement, scope: Scope, app: App): PanelTab => {
+export const renderTabBar = (root: HTMLElement, scope: Scope, app: App): void => {
   const bar = box(root, 'ss-tabs');
   bar.dataset.focus = 'tabs';
   scope.hold(mountTabs(bar, {
@@ -100,22 +100,18 @@ export const renderTabBar = (root: HTMLElement, scope: Scope, app: App): PanelTa
       app.redraw();
     },
   }));
-  return tabs.current;
 };
 
 const parentOf = (state: State): Machine | undefined => state.machines.find((machine) => machine.id === state.parentId);
 const nameOf = (state: State, id: string): string => state.machines.find((machine) => machine.id === id)?.name ?? 'another machine';
 const cellOf = <T>(perMachine: Record<string, T | null>, machine: Machine): T | null => perMachine[machine.id] ?? null;
 
-const compareOf = (cell: CompareCell): Compare | undefined => cell?.compare;
 const rowDiffers = (row: CompareRow): boolean => Object.values(row.perMachine).some((cell) => {
-  const compare = compareOf(cell);
+  const compare = cell?.compare;
   return compare !== undefined && DIFFERENT.has(compare);
 });
 
 const extensionDiffers = (row: ExtensionRow): boolean => !row.self && (Object.keys(row.actions).length > 0 || Object.values(row.perMachine).some((cell) => cell !== null && (!cell.present || ['older', 'newer', 'different'].includes(cell.compare))));
-
-const sectionsOf = (data: TabData, tab: TabId): { rows: CompareRow[] }[] => (tab === 'accounts' ? (data as AccountsTab).sections : tab === 'harness' ? (data as HarnessTab).tools.flatMap((tool) => tool.sections) : []);
 
 export const tabHeadline = (tab: PanelTab): string | undefined => {
   if (tab === 'settings') return undefined;
@@ -125,7 +121,8 @@ export const tabHeadline = (tab: PanelTab): string | undefined => {
     const differing = (entry.data as ExtensionsTab).extensions.filter(extensionDiffers).length;
     return differing === 0 ? 'No differences' : `${count(differing, 'extension')} ${differing === 1 ? 'differs' : 'differ'}`;
   }
-  const differing = sectionsOf(entry.data, tab).flatMap((section) => section.rows).filter(rowDiffers).length;
+  const sections = tab === 'accounts' ? (entry.data as AccountsTab).sections : (entry.data as HarnessTab).tools.flatMap((tool) => tool.sections);
+  const differing = sections.flatMap((section) => section.rows).filter(rowDiffers).length;
   return differing === 0 ? 'No differences' : count(differing, 'difference');
 };
 
@@ -201,7 +198,7 @@ const sectionHead = (parent: Node, id: string, label: string, differing: number,
   const head = box(parent, 'ss-tab-section');
   add(head, h('h3', 'ss-tab-section-title', `${label}${differing > 0 ? ` · ${differing}` : ''}`));
   if (SECTION_NOTES[id]) add(head, h('p', 'ss-lead', SECTION_NOTES[id]));
-  if (shown === 0) add(head, h('p', 'ss-lead', differing === 0 ? 'All machines match.' : ''));
+  if (shown === 0) add(head, h('p', 'ss-lead', 'All machines match.'));
 };
 
 const phoneMachine = (state: State): Machine | undefined => {
@@ -211,33 +208,7 @@ const phoneMachine = (state: State): Machine | undefined => {
   return chosen;
 };
 
-const compareSection = (root: HTMLElement, scope: Scope, state: State, section: { id: string; label: string; rows: CompareRow[] }, showAll: boolean, app: App, tool?: ToolBlock): void => {
-  const machines = columns(state);
-  const phone = app.narrow() ? phoneMachine(state) : undefined;
-  const differs = (row: CompareRow): boolean => (phone ? DIFFERENT.has(compareOf(cellOf(row.perMachine, phone)) ?? 'same') : rowDiffers(row));
-  const rows = showAll ? section.rows : section.rows.filter(differs);
-  sectionHead(root, section.id, section.label, section.rows.filter(differs).length, rows.length);
-  if (rows.length === 0) return;
-  const keyOf = (row: CompareRow): string => `${tool?.id ?? 'accounts'}|${section.id}|${row.key}`;
-  if (phone) {
-    const parent = parentOf(state);
-    const list = box(root, 'ss-stack');
-    for (const row of rows) {
-      const cell = cellOf(row.perMachine, phone);
-      const card = box(list, 'ss-card');
-      card.setAttribute('role', 'group');
-      card.setAttribute('aria-label', row.label);
-      const head = box(card, 'ss-card-head');
-      add(head, h('div', 'ss-title', row.label));
-      badge(head, scope, compareOf(cell));
-      const pairs = box(card, 'ss-pairs');
-      for (const entry of cardMachines(state, phone)) valueLine(pairs, state, cellOf(row.perMachine, entry), entry, true, tool);
-      if (tabs.open.has(keyOf(row))) modelLists(card, cell);
-      modelsButton(card, scope, row, keyOf(row), app);
-      if (tool && wantsDiff(row, cell, phone, state)) diffButton(card, scope, tool, row, phone, app, false);
-    }
-    return;
-  }
+const compareTable = (root: HTMLElement, scope: Scope, state: State, machines: readonly Machine[], heading: string): HTMLTableSectionElement => {
   const scroll = box(root, 'ss-scroll');
   const table = add(scroll, h('table', 'ss-table ss-compare'));
   table.style.minWidth = `${14 + 12 * machines.length}rem`;
@@ -245,7 +216,7 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
   add(sizes, h('col')).style.width = '14rem';
   for (const _machine of machines) add(sizes, h('col')).style.width = '12rem';
   const headRow = add(add(table, h('thead')), h('tr'));
-  add(headRow, h('th', 'ss-muted', section.id === 'instructions' ? 'File' : 'Item')).scope = 'col';
+  add(headRow, h('th', 'ss-muted', heading)).scope = 'col';
   for (const machine of machines) {
     const th = add(headRow, h('th'));
     th.scope = 'col';
@@ -256,7 +227,38 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
     }
     if (machine.id === state.parentId) scope.hold(mountBadge(box(th, 'ss-status'), { label: 'Parent', tone: 'primary' }));
   }
-  const body = add(table, h('tbody'));
+  return add(table, h('tbody'));
+};
+
+const compareSection = (root: HTMLElement, scope: Scope, state: State, section: { id: string; label: string; rows: CompareRow[] }, showAll: boolean, app: App, tool?: ToolBlock): void => {
+  const phone = app.narrow() ? phoneMachine(state) : undefined;
+  const differs = (row: CompareRow): boolean => (phone ? DIFFERENT.has(cellOf(row.perMachine, phone)?.compare ?? 'same') : rowDiffers(row));
+  const differing = section.rows.filter(differs);
+  const rows = showAll ? section.rows : differing;
+  sectionHead(root, section.id, section.label, differing.length, rows.length);
+  if (rows.length === 0) return;
+  const keyOf = (row: CompareRow): string => `${tool?.id ?? 'accounts'}|${section.id}|${row.key}`;
+  if (phone) {
+    const list = box(root, 'ss-stack');
+    const entries = cardMachines(state, phone);
+    for (const row of rows) {
+      const cell = cellOf(row.perMachine, phone);
+      const card = box(list, 'ss-card');
+      card.setAttribute('role', 'group');
+      card.setAttribute('aria-label', row.label);
+      const head = box(card, 'ss-card-head');
+      add(head, h('div', 'ss-title', row.label));
+      badge(head, scope, cell?.compare);
+      const pairs = box(card, 'ss-pairs');
+      for (const entry of entries) valueLine(pairs, state, cellOf(row.perMachine, entry), entry, true, tool);
+      if (tabs.open.has(keyOf(row))) modelLists(card, cell);
+      modelsButton(card, scope, row, keyOf(row), app);
+      if (tool && wantsDiff(row, cell, phone, state)) diffButton(card, scope, tool, row, phone, app, false);
+    }
+    return;
+  }
+  const machines = columns(state);
+  const body = compareTable(root, scope, state, machines, section.id === 'instructions' ? 'File' : 'Item');
   for (const row of rows) {
     const tr = add(body, h('tr'));
     tr.dataset.row = row.key;
@@ -269,9 +271,9 @@ const compareSection = (root: HTMLElement, scope: Scope, state: State, section: 
       const td = add(tr, h('td'));
       td.dataset.machine = machine.id;
       if (machine.thisMachine) td.dataset.here = 'true';
-      td.dataset.state = compareOf(cell) ?? 'none';
+      td.dataset.state = cell?.compare ?? 'none';
       valueLine(td, state, cell, machine, false, tool);
-      badge(td, scope, compareOf(cell));
+      badge(td, scope, cell?.compare);
       if (tabs.open.has(keyOf(row))) modelLists(td, cell);
       if (tool && wantsDiff(row, cell, machine, state)) diffButton(td, scope, tool, row, machine, app, true);
     }
@@ -398,8 +400,8 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
     return;
   }
   if (phone) {
-    const parent = parentOf(state);
     const list = box(root, 'ss-stack');
+    const entries = cardMachines(state, phone);
     for (const row of rows) {
       const cell = cellOf(row.perMachine, phone);
       const card = box(list, 'ss-card');
@@ -410,7 +412,7 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
       badge(head, scope, extensionBadge(cell));
       if (row.self) box(card, 'ss-meta', SELF_NOTE);
       const pairs = box(card, 'ss-pairs');
-      for (const entry of cardMachines(state, phone)) {
+      for (const entry of entries) {
         const shown = extensionText(cellOf(row.perMachine, entry));
         const look = [shown.muted ? 'ss-unset' : entry.id === phone.id ? 'ss-strong' : '', entry.thisMachine ? 'ss-here' : ''].filter(Boolean).join(' ');
         labelled(pairs, entry.id === state.parentId ? PARENT_LABEL(entry.name) : NOW_LABEL(entry.name), shown.text, look || undefined);
@@ -422,25 +424,7 @@ const renderExtensions = (root: HTMLElement, scope: Scope, state: State, data: E
     return;
   }
   const machines = columns(state);
-  const scroll = box(root, 'ss-scroll');
-  const table = add(scroll, h('table', 'ss-table ss-compare'));
-  table.style.minWidth = `${14 + 12 * machines.length}rem`;
-  const sizes = add(table, h('colgroup'));
-  add(sizes, h('col')).style.width = '14rem';
-  for (const _machine of machines) add(sizes, h('col')).style.width = '12rem';
-  const headRow = add(add(table, h('thead')), h('tr'));
-  add(headRow, h('th', 'ss-muted', 'Extension')).scope = 'col';
-  for (const machine of machines) {
-    const th = add(headRow, h('th'));
-    th.scope = 'col';
-    box(th, 'ss-mname', machine.name).title = machine.name;
-    if (machine.thisMachine) {
-      th.dataset.here = 'true';
-      scope.hold(mountBadge(box(th, 'ss-status'), THIS_BADGE));
-    }
-    if (machine.id === state.parentId) scope.hold(mountBadge(box(th, 'ss-status'), { label: 'Parent', tone: 'primary' }));
-  }
-  const body = add(table, h('tbody'));
+  const body = compareTable(root, scope, state, machines, 'Extension');
   for (const row of rows) {
     const tr = add(body, h('tr'));
     tr.dataset.row = row.id;

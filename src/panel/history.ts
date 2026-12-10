@@ -1,10 +1,9 @@
 import { back, BACK_TO_MACHINES, box, heading, note } from './dom.ts';
-import type { Scope } from './dom.ts';
 import { historyText } from './model.ts';
 import type { App, State } from './types.ts';
 import { ago } from './words.ts';
 
-export const renderHistory = (root: HTMLElement, scope: Scope, state: State, app: App): void => {
+export const renderHistory = (root: HTMLElement, state: State, app: App): void => {
   const page = box(root, 'ss-page');
   back(page, BACK_TO_MACHINES, () => app.go({ kind: 'overview' }));
   heading(page, 'History', 'What Settings Sync did from this machine, newest first.');

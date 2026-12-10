@@ -10,7 +10,7 @@ const IV_BYTES = 12;
 const HEADER_BYTES = 1 + IV_BYTES;
 const TAG_BYTES = 16;
 const NONCE_BYTES = 16;
-export const MAX_PLAINTEXT_BYTES = 64 * 1024;
+const MAX_PLAINTEXT_BYTES = 64 * 1024;
 const ECDH = { name: 'ECDH', namedCurve: 'P-256' } as const;
 const SERVER_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -87,7 +87,7 @@ const opener = (key: CryptoKey): Channel['open'] => {
   };
 };
 
-export const startHandshake = async (hostKey: EcKey, flowControl: boolean): Promise<Handshake> => {
+export const startHandshake = async (hostKey: EcKey): Promise<Handshake> => {
   const host = await subtle().importKey('jwk', { ...hostKey, ext: true }, ECDH, true, []);
   const own = await subtle().generateKey(ECDH, true, ['deriveBits']) as CryptoKeyPair;
   const exported = await subtle().exportKey('jwk', own.publicKey);
@@ -97,7 +97,7 @@ export const startHandshake = async (hostKey: EcKey, flowControl: boolean): Prom
     v: PROTOCOL_VERSION,
     clientPubJwk: { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y },
     nonce: Buffer.from(nonce).toString('base64url'),
-    ...(flowControl ? { flowControl: true } : {}),
+    flowControl: true,
   });
   return {
     hello,
@@ -108,21 +108,21 @@ export const startHandshake = async (hostKey: EcKey, flowControl: boolean): Prom
   };
 };
 
-export const readyOf = (raw: string): { batch: boolean; flowControl: boolean } | undefined => {
+export const readyOf = (raw: string): { flowControl: boolean } | undefined => {
   try {
     const message: unknown = JSON.parse(raw);
     if (!isRecord(message) || message.t !== 'ready' || message.v !== PROTOCOL_VERSION) return undefined;
-    return { batch: message.batch === true, flowControl: message.flowControl === true };
+    return { flowControl: message.flowControl === true };
   } catch {
     return undefined;
   }
 };
 
-export const retireOf = (raw: string): { code: number; reason: string } | undefined => {
+export const retireOf = (raw: string): { code: number } | undefined => {
   try {
     const message: unknown = JSON.parse(raw);
     if (!isRecord(message) || message.type !== 'relay-retire' || !Number.isInteger(message.code)) return undefined;
-    return { code: message.code as number, reason: typeof message.reason === 'string' ? message.reason : '' };
+    return { code: message.code as number };
   } catch {
     return undefined;
   }

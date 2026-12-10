@@ -1290,7 +1290,7 @@ test('install asks the target to clone from Git first, without replace on a fres
   assert.equal(state.machines[0]!.copy, 'ready');
   assert.deepEqual((await target.peer!.hello()).managedBy?.id, c.control.controlId());
   target.version = '0.0.1';
-  target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: '0.0.1', instanceId: () => target.instanceId, ...(target.manages ? { managesOthers: async () => true } : {}), log: () => {} });
+  target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: '0.0.1', instanceId: () => target.instanceId, log: () => {} });
   assert.equal(ok(await c.control.refresh()).machines[0]!.copy, 'outdated');
   ok(await c.control.install(id));
   assert.deepEqual(target.gitInstalls!.at(-1), { url: GIT_URL, replace: true });
@@ -1459,7 +1459,6 @@ test('an app connection matching an existing machine by relay identity or addres
   const target = await w.remote(REMOTE_URL, { fields: { locale: 'en' } });
   const c = await w.control({ redeem: async () => ({ url: REMOTE_URL, bearer: target.token, deviceId: 'd' }), connections: [{ key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token }] });
   await c.control.start();
-  ok(await c.control.addApp('srv'));
   c.setConnections([
     { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token },
     { key: 'again', name: 'Server again', url: 'http://192.0.2.20:3000/', token: target.token },
@@ -1649,10 +1648,7 @@ test('a switched-off machine whose relay connect is refused or never completes r
     assert.ok(Date.now() - started < 1_000);
     assert.deepEqual([machine.online, machine.reach, machine.error], [false, 'offline', SWITCHED_OFF('Mac')]);
   }
-  route.down = false;
-  route.delayMs = 0;
-  const offlineOpens = route.opened;
-  assert.ok(offlineOpens >= 2);
+  assert.ok(route.opened >= 2);
 });
 
 test('machine settings are saved without waiting for an open-window signal; a mixed copy still checks the signal for the other rows', async (t) => {
@@ -1677,20 +1673,17 @@ test('machine settings are saved without waiting for an open-window signal; a mi
   target.peer = createPeer({ instanceDir: target.dir, dataDir: path.join(target.dir, 'data'), version: VERSION, instanceId: () => target.instanceId, inventory: createInventory({ instanceDir: target.dir, home: target.dir, env: {}, fetch: host, log: () => {} }), log: () => {} });
   const c = await w.control({ localFields: { locale: 'de' }, connections: [{ key: 'local', name: 'This PC', url: LOCAL_URL, token: 'x' }, { key: 'srv', name: 'Server', url: REMOTE_URL, token: target.token }] });
   await fs.writeFile(path.join(c.dir, 'settings.json'), JSON.stringify({ agentWebToolEnabled: false, agentImageToolEnabled: false }));
-  await w.remote(LOCAL_URL, { installed: false, token: 'x' });
   await c.control.start();
-  let state = ok(await c.control.addApp('srv'));
-  state = ok(await c.control.setParent(state.machines[0]!.id));
+  const state = ok(await c.control.setParent((await c.control.state()).machines[0]!.id));
   const [local, server] = state.machines;
   const item = (current: State, rowId: string) => {
     const row = current.rows.find((entry) => entry.id === rowId)!;
     return { rowId, from: local!.id, to: server!.id, fromHash: row.values[local!.id]!.hash, toHash: row.values[server!.id]!.hash };
   };
-  let current = await c.control.state();
-  assert.deepEqual((await c.control.apply([item(current, 'agentWebToolEnabled')])).results, [{ rowId: 'agentWebToolEnabled', to: server!.id, result: 'applied', signal: 'reload' }]);
+  const first = await c.control.apply([item(state, 'agentWebToolEnabled')]);
+  assert.deepEqual(first.results, [{ rowId: 'agentWebToolEnabled', to: server!.id, result: 'applied', signal: 'reload' }]);
   assert.equal(target.streams?.length ?? 0, 0);
-  current = await c.control.state();
-  const mixed = await c.control.apply([item(current, 'locale'), item(current, 'agentImageToolEnabled')]);
+  const mixed = await c.control.apply([item(first.state, 'locale'), item(first.state, 'agentImageToolEnabled')]);
   assert.deepEqual(mixed.results.map((result) => [result.rowId, result.result, result.signal]).sort(), [['agentImageToolEnabled', 'applied', 'reload'], ['locale', 'applied', 'seen']]);
   assert.equal(target.streams!.length, 1);
   assert.deepEqual(puts, [{ agentWebToolEnabled: false }, { agentImageToolEnabled: false }]);

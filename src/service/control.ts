@@ -12,7 +12,6 @@ import { parsePairingLink, redeemPairing, TransportError } from './pairing.ts';
 import type { RelayInfo } from './relay/crypto.ts';
 import { createRelays, RELAY_CONNECTING, RELAY_REFUSED, RELAY_UNAVAILABLE } from './relay/relays.ts';
 import type { Relays } from './relay/relays.ts';
-import type { Tunnel } from './relay/tunnel.ts';
 import type { HostAccess, InventoryReader } from './inventory.ts';
 import { isMachineUnit } from './machine-file.ts';
 import { createTabs } from './tabs.ts';
@@ -37,7 +36,7 @@ export const THIS_MACHINE_TEXT = 'This is the machine Settings Sync runs on. It 
 export const SWITCHED_OFF = (name: string): string => `Cannot reach ${name}. It may be switched off.`;
 export const RELAY_CONNECTING_TEXT = (name: string): string => `Connecting to ${name} through OpenChamber's relay.`;
 const DIRECT_RECHECK_MS = 2 * 60_000;
-export const RELAY_RETRY_MS = 4_000;
+const RELAY_RETRY_MS = 4_000;
 const SERVER_ID_MS = 5 * 60_000;
 const NOTICE_MS = 60 * 60_000;
 const LABEL_MS = 10 * 60_000;
@@ -98,7 +97,6 @@ export interface ControlDeps {
   gitUrl?: string;
   fetch?: typeof fetch;
   relays?: Relays;
-  openTunnel?: (info: RelayInfo) => Tunnel;
   redeem?: typeof redeemPairing;
   readConnections?: () => Promise<AppConnection[]>;
   needsConfiguration?: (message: string | null) => Promise<unknown>;
@@ -138,7 +136,7 @@ export const fitsBridge = (path: string, payload: unknown): boolean => {
 };
 
 export const createControl = (deps: ControlDeps) => {
-  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, ...(deps.openTunnel ? { open: deps.openTunnel } : {}), log: deps.log });
+  const relays = deps.relays ?? createRelays({ appVersion: deps.version, fetch: deps.fetch ?? fetch, log: deps.log });
   const doFetch = relays.fetch;
   const redeem = deps.redeem ?? redeemPairing;
   const newKey = deps.newKey ?? newClaimKey;
@@ -677,7 +675,7 @@ export const createControl = (deps: ControlDeps) => {
 
   const managesOthers = async (): Promise<boolean> => {
     for (const item of data().machines) {
-      if (isLocal(item) || isThisMachine(item)) continue;
+      if (isThisMachine(item)) continue;
       const copy = reads.get(item.id)?.copy;
       if (copy === 'managedElsewhere' || copy === 'missing') continue;
       if (await claimKeyOf(item.id) !== undefined) return true;
@@ -711,6 +709,7 @@ export const createControl = (deps: ControlDeps) => {
       delete draft.follow[record.id];
       for (const key of Object.keys(draft.firstSeen)) if (key.startsWith(`${record.id}|`) || draft.parentId === undefined) delete draft.firstSeen[key];
       for (const key of Object.keys(draft.didNotStick)) if (key.startsWith(`${record.id}|`)) delete draft.didNotStick[key];
+      if (record.source === 'app' && record.appKey !== undefined && !draft.hiddenKeys.includes(record.appKey)) draft.hiddenKeys.push(record.appKey);
       history(draft, `Removed ${record.name}.`, { kind: 'machineRemoved', to: record.id });
     });
   };
@@ -843,52 +842,6 @@ export const createControl = (deps: ControlDeps) => {
     deps.availability.forget(record.id);
   };
 
-  const addAppInner = async (key: string): Promise<Answer> => {
-    const connection = connections.find((entry) => entry.key === key);
-    if (!connection) return refusal('unknownConnection', 'That machine is not in Settings → Remote Instances any more.');
-    const existing = data().machines.find((item) => item.appKey === key);
-    if (existing) return refusal('alreadyAdded', `This machine is already in the list as ${existing.name}.`);
-    const known = twinOf(connection);
-    if (known?.source === 'link') {
-      await upgrade(known, connection);
-      await readAll([known.id]);
-      return answer();
-    }
-    if (known) return refusal('alreadyAdded', `This machine is already in the list as ${known.name}.`);
-    let url = connection.url;
-    let identity = url ? await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health) : undefined;
-    const expectedId = connection.relay?.serverId ?? connection.serverId;
-    if (connection.relay && (!identity?.ok || identity.serverId !== expectedId)) {
-      url = relays.urlFor(connection.relay);
-      identity = await readIdentity(doFetch, { name: connection.name, url }, stopSignal.signal, deps.timeouts?.health);
-    }
-    if (!identity?.ok) return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
-    if (connection.serverId !== undefined && identity.serverId !== connection.serverId) return refusal('identityMismatch', `The address saved for ${connection.name} now answers as a different machine. Check the connection in Settings → Remote Instances.`);
-    const serverId = identity.serverId;
-    const twin = twinOf(connection, serverId);
-    if (twin?.source === 'link') {
-      await upgrade(twin, connection);
-      await readAll([twin.id]);
-      return answer();
-    }
-    if (twin) return refusal('alreadyAdded', `This machine is already in the list as ${twin.name}.`);
-    if (key !== LOCAL_KEY) {
-      const probe = await bridgeTo({ id: '', name: connection.name, url, bearer: connection.token }, PEER_PATHS.hello, {});
-      if (!probe.ok && probe.code === 'unauthorized') return refusal('unauthorized', `${connection.name} refused the connection from Remote Instances. Connect it again there.`);
-      if (!probe.ok && probe.code === 'unreachable') return refusal('unreachable', `${connection.name} does not answer. Check that it is on and reachable from here.`);
-    }
-    const id = deps.newId();
-    await deps.store.update((draft) => {
-      draft.machines.push({ id, name: connection.name, url: connection.url, ...(serverId ? { serverId } : {}), addedAt: deps.now(), source: 'app', appKey: key });
-      draft.follow[id] = { categories: defaultCategories(), keepDifferent: [] };
-      if (key === LOCAL_KEY) draft.localOffered = true;
-      history(draft, `Added ${connection.name}.`, { kind: 'machineAdded', to: id });
-    });
-    if (key !== LOCAL_KEY) await claimIfFree(id);
-    await readAll([id]);
-    return answer();
-  };
-
   const addApp = (key: string): Promise<Answer> => exclusive(async () => {
     if (!data().machines.some((item) => item.appKey === key)) await syncConnections();
     if (data().hiddenKeys.includes(key) && connections.some((entry) => entry.key === key)) return showInner(key);
@@ -897,7 +850,10 @@ export const createControl = (deps: ControlDeps) => {
       if (!reads.has(existing.id)) await readAll([existing.id]);
       return answer();
     }
-    return addAppInner(key);
+    const connection = connections.find((entry) => entry.key === key);
+    const known = connection === undefined ? undefined : twinOf(connection);
+    if (!known) return refusal('unknownConnection', 'That machine is not in Settings → Remote Instances any more.');
+    return refusal('alreadyAdded', `This machine is already in the list as ${known.name}.`);
   });
 
   const showInner = async (key: string): Promise<Answer> => {
@@ -982,12 +938,6 @@ export const createControl = (deps: ControlDeps) => {
     await release(record);
     if (record.source === 'link' || record.pendingRevoke) await revokeLink(record);
     await removeRecord(record);
-    if (record.source === 'app' && record.appKey !== undefined) {
-      const key = record.appKey;
-      await deps.store.update((draft) => {
-        if (!draft.hiddenKeys.includes(key)) draft.hiddenKeys.push(key);
-      });
-    }
     forget(id);
     await afterRead();
     return answer();
@@ -1360,7 +1310,7 @@ export const createControl = (deps: ControlDeps) => {
       else if (read.copy === 'managedElsewhere') unavailable = `${item.name} is managed from ${read.managedBy ?? 'another machine'}.`;
       else unavailable = read.failure?.error ?? `${item.name} cannot be read right now.`;
     }
-    return { id: item.id, name: item.name, local, ready, ...(unavailable === undefined ? {} : { unavailable }), ...(item.serverId === undefined ? {} : { serverId: item.serverId }) };
+    return { id: item.id, name: item.name, local, ready, ...(unavailable === undefined ? {} : { unavailable }) };
   });
 
   const localHostAccess = (): HostAccess | undefined => {
