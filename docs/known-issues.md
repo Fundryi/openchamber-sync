@@ -45,5 +45,3 @@ Found in review or testing, judged not to block version 1: none of them loses da
 ## Scratch harness (development only)
 
 - **Stop check edge cases.** On Linux, a process whose only link to the instance is an environment variable naming an already deleted scratch folder is not found; on Windows, the Linux branch does not recheck a Windows listener on the Linux instance's port. The normal run stops instances before deleting their folders, so this does not affect it.
-- **Stop probe isolation.** Two copies of `test/e2e/stop-probe.mjs` running at once share a listener script path and can stop each other's listener.
-- **Port override.** `SYNC_SCRATCH_PROBE_PORT`, if exported in the shell, also applies to the normal end-to-end run and gives all three instances one port. Only the probe should set it.

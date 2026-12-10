@@ -198,7 +198,7 @@ npx openchamber-guest-check .
 
 The built `service/main.js` and `panel/main.js` are committed, because an install from GitHub needs them. Raise `version` in `package.json` for every release so OpenChamber offers the update.
 
-`tools/scratch/` starts isolated test copies of OpenChamber for the end-to-end run in `test/e2e/`. See [`tools/scratch/README.md`](tools/scratch/README.md).
+`tools/scratch/` starts isolated test copies of OpenChamber for checks on throwaway instances. See [`tools/scratch/README.md`](tools/scratch/README.md).
 
 ## License
 

@@ -7,7 +7,6 @@ $Scratch = if ($runName) { Join-Path $ScratchBase $runName } else { $ScratchBase
 $Cli = Join-Path $Repo 'node_modules/@openchamber/web/build/bin/cli.js'
 
 function Get-ScratchPort([string]$Name) {
-    if ($env:SYNC_SCRATCH_PROBE_PORT) { return [int]$env:SYNC_SCRATCH_PROBE_PORT }
     @{ h = 47201; p = 47202; q = 47203 }[$Name]
 }
 
